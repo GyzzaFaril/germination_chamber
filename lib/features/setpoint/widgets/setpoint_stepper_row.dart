@@ -51,158 +51,191 @@ class SetpointStepperRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        // Label Parameter (Mendukung multi-baris seperti 'Kecepatan\nIntake' atau 'setelah\nMist OFF')
-        Expanded(
-          child: Text(
-            label,
-            style: const TextStyle(
-              fontSize: 13.5,
-              fontWeight: FontWeight.w500,
-              color: AppColors.lightTextPrimary,
-              height: 1.25,
-            ),
-          ),
-        ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isVeryNarrow = constraints.maxWidth < 260;
+        final controls = _buildControls(context);
 
-        const SizedBox(width: 8),
+        if (isVeryNarrow) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w500,
+                  color: AppColors.lightTextPrimary,
+                  height: 1.25,
+                ),
+              ),
+              const SizedBox(height: 6),
+              Align(
+                alignment: Alignment.centerRight,
+                child: controls,
+              ),
+            ],
+          );
+        }
 
-        // Kontrol [-] [ TextField + unit ] [+]
-        Row(
-          mainAxisSize: MainAxisSize.min,
+        return Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            // Tombol Decrement [-]
-            _buildStepperButton(
-              key: decKey,
-              icon: Icons.remove,
-              onPressed: onDecrement,
-            ),
-
-            const SizedBox(width: 6),
-
-            // Value Box Editable: [ Angka   Unit ]
-            GestureDetector(
-              onTap: () {
-                focusNode.requestFocus();
-                controller.selection = TextSelection(
-                  baseOffset: 0,
-                  extentOffset: controller.text.length,
-                );
-              },
-              child: AnimatedBuilder(
-                animation: focusNode,
-                builder: (context, child) {
-                  final isFocused = focusNode.hasFocus;
-                  return Container(
-                    key: valKey,
-                    width: 96,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF1F5F9), // Slate 100 - Always light gray
-                      borderRadius: BorderRadius.circular(6),
-                      border: isFocused
-                          ? Border.all(color: AppColors.primary, width: 1.0)
-                          : Border.all(color: Colors.transparent, width: 1.0),
-                    ),
-                    alignment: Alignment.center,
-                    padding: const EdgeInsets.symmetric(horizontal: 2),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        // Input Field Numerik dengan theme eksplisit bebas overlay gelap
-                        SizedBox(
-                          width: _getFieldWidth(unit),
-                          child: Theme(
-                            data: Theme.of(context).copyWith(
-                              textSelectionTheme: const TextSelectionThemeData(
-                                selectionColor: Color(0x3800853E), // Translucent brand green
-                                cursorColor: AppColors.primary,
-                                selectionHandleColor: AppColors.primary,
-                              ),
-                            ),
-                            child: TextField(
-                              key: inputKey,
-                              controller: controller,
-                              focusNode: focusNode,
-                              keyboardType: TextInputType.numberWithOptions(
-                                decimal: isDecimal,
-                              ),
-                              inputFormatters: isDecimal
-                                  ? [
-                                      FilteringTextInputFormatter.allow(
-                                        RegExp(r'^\d*[\.,]?\d*'),
-                                      ),
-                                    ]
-                                  : [FilteringTextInputFormatter.digitsOnly],
-                              textAlign: TextAlign.center,
-                              cursorColor: AppColors.primary,
-                              cursorWidth: 1.5,
-                              cursorHeight: 14,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: AppColors.lightTextPrimary, // Dark Navy / Slate 800
-                                letterSpacing: 0.1,
-                              ),
-                              decoration: const InputDecoration(
-                                isDense: true,
-                                filled: true,
-                                fillColor: Colors.transparent,
-                                hoverColor: Colors.transparent,
-                                focusColor: Colors.transparent,
-                                contentPadding: EdgeInsets.symmetric(vertical: 6),
-                                border: InputBorder.none,
-                                enabledBorder: InputBorder.none,
-                                focusedBorder: InputBorder.none,
-                                errorBorder: InputBorder.none,
-                                disabledBorder: InputBorder.none,
-                              ),
-                              onSubmitted: (val) {
-                                onSubmitted(val);
-                                focusNode.unfocus();
-                              },
-                              onTap: () {
-                                controller.selection = TextSelection(
-                                  baseOffset: 0,
-                                  extentOffset: controller.text.length,
-                                );
-                              },
-                            ),
-                          ),
-                        ),
-
-                        const SizedBox(width: 3),
-
-                        // Unit Suffix Tetap
-                        Text(
-                          unit,
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: AppColors.lightTextPrimary,
-                            letterSpacing: 0.1,
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
+            // Label Parameter (Mendukung multi-baris seperti 'Kecepatan\nIntake' atau 'setelah\nMist OFF')
+            Expanded(
+              child: Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w500,
+                  color: AppColors.lightTextPrimary,
+                  height: 1.25,
+                ),
               ),
             ),
 
-            const SizedBox(width: 6),
+            const SizedBox(width: 8),
 
-            // Tombol Increment [+]
-            _buildStepperButton(
-              key: incKey,
-              icon: Icons.add,
-              onPressed: onIncrement,
-            ),
+            controls,
           ],
+        );
+      },
+    );
+  }
+
+  Widget _buildControls(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // Tombol Decrement [-]
+        _buildStepperButton(
+          key: decKey,
+          icon: Icons.remove,
+          onPressed: onDecrement,
+        ),
+
+        const SizedBox(width: 6),
+
+        // Value Box Editable: [ Angka   Unit ]
+        GestureDetector(
+          onTap: () {
+            focusNode.requestFocus();
+            controller.selection = TextSelection(
+              baseOffset: 0,
+              extentOffset: controller.text.length,
+            );
+          },
+          child: AnimatedBuilder(
+            animation: focusNode,
+            builder: (context, child) {
+              final isFocused = focusNode.hasFocus;
+              return Container(
+                key: valKey,
+                width: 96,
+                height: 32,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF1F5F9), // Slate 100 - Always light gray
+                  borderRadius: BorderRadius.circular(6),
+                  border: isFocused
+                      ? Border.all(color: AppColors.primary, width: 1.0)
+                      : Border.all(color: Colors.transparent, width: 1.0),
+                ),
+                alignment: Alignment.center,
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    // Input Field Numerik dengan theme eksplisit bebas overlay gelap
+                    SizedBox(
+                      width: _getFieldWidth(unit),
+                      child: Theme(
+                        data: Theme.of(context).copyWith(
+                          textSelectionTheme: const TextSelectionThemeData(
+                            selectionColor: Color(0x3800853E), // Translucent brand green
+                            cursorColor: AppColors.primary,
+                            selectionHandleColor: AppColors.primary,
+                          ),
+                        ),
+                        child: TextField(
+                          key: inputKey,
+                          controller: controller,
+                          focusNode: focusNode,
+                          keyboardType: TextInputType.numberWithOptions(
+                            decimal: isDecimal,
+                          ),
+                          inputFormatters: isDecimal
+                              ? [
+                                  FilteringTextInputFormatter.allow(
+                                    RegExp(r'^\d*[\.,]?\d*'),
+                                  ),
+                                ]
+                              : [FilteringTextInputFormatter.digitsOnly],
+                          textAlign: TextAlign.center,
+                          cursorColor: AppColors.primary,
+                          cursorWidth: 1.5,
+                          cursorHeight: 14,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.lightTextPrimary, // Dark Navy / Slate 800
+                            letterSpacing: 0.1,
+                          ),
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            filled: true,
+                            fillColor: Colors.transparent,
+                            hoverColor: Colors.transparent,
+                            focusColor: Colors.transparent,
+                            contentPadding: EdgeInsets.symmetric(vertical: 6),
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            errorBorder: InputBorder.none,
+                            disabledBorder: InputBorder.none,
+                          ),
+                          onSubmitted: (val) {
+                            onSubmitted(val);
+                            focusNode.unfocus();
+                          },
+                          onTap: () {
+                            controller.selection = TextSelection(
+                              baseOffset: 0,
+                              extentOffset: controller.text.length,
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+
+                    const SizedBox(width: 3),
+
+                    // Unit Suffix Tetap
+                    Text(
+                      unit,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.lightTextPrimary,
+                        letterSpacing: 0.1,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+
+        const SizedBox(width: 6),
+
+        // Tombol Increment [+]
+        _buildStepperButton(
+          key: incKey,
+          icon: Icons.add,
+          onPressed: onIncrement,
         ),
       ],
     );

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'sensor_calibration_data.dart';
 
 /// Opsi kerapatan tampilan (UI Density)
 enum AppDensity {
@@ -23,7 +22,6 @@ class AppSettingsData {
   final DateTime selectedDate;
   final TimeOfDay selectedTime;
   final String timezone;
-  final SensorCalibrationData calibration;
 
   const AppSettingsData({
     required this.themeMode,
@@ -35,7 +33,6 @@ class AppSettingsData {
     required this.selectedDate,
     required this.selectedTime,
     required this.timezone,
-    required this.calibration,
   });
 
   /// Konfigurasi default aplikasi
@@ -50,7 +47,6 @@ class AppSettingsData {
       selectedDate: DateTime(2025, 4, 26),
       selectedTime: const TimeOfDay(hour: 14, minute: 32),
       timezone: 'Asia/Jakarta (WIB)',
-      calibration: SensorCalibrationData.initial(),
     );
   }
 
@@ -64,7 +60,6 @@ class AppSettingsData {
     DateTime? selectedDate,
     TimeOfDay? selectedTime,
     String? timezone,
-    SensorCalibrationData? calibration,
   }) {
     return AppSettingsData(
       themeMode: themeMode ?? this.themeMode,
@@ -76,7 +71,6 @@ class AppSettingsData {
       selectedDate: selectedDate ?? this.selectedDate,
       selectedTime: selectedTime ?? this.selectedTime,
       timezone: timezone ?? this.timezone,
-      calibration: calibration ?? this.calibration,
     );
   }
 
@@ -93,8 +87,7 @@ class AppSettingsData {
         other.selectedDate == selectedDate &&
         other.selectedTime.hour == selectedTime.hour &&
         other.selectedTime.minute == selectedTime.minute &&
-        other.timezone == timezone &&
-        other.calibration == calibration;
+        other.timezone == timezone;
   }
 
   @override
@@ -109,6 +102,5 @@ class AppSettingsData {
         selectedTime.hour,
         selectedTime.minute,
         timezone,
-        calibration,
       );
 }

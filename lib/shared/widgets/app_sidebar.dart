@@ -3,7 +3,6 @@ import 'package:go_router/go_router.dart';
 import '../../core/routing/app_routes.dart';
 import '../../core/theme/app_colors.dart';
 import '../../features/setpoint/services/setpoint_protection.dart';
-import '../../features/settings/services/calibration_protection.dart';
 
 /// Sidebar desktop sesuai desain Figma Germination Chamber
 class AppSidebar extends StatelessWidget {
@@ -91,18 +90,13 @@ class AppSidebar extends StatelessWidget {
                 const SizedBox(height: 4),
                 _buildMenuItem(
                   context,
-                  title: 'Kontrol Perangkat',
-                  icon: Icons.tune,
-                  route: AppRoutes.deviceControl,
-                  isSelected: currentLocation.startsWith(AppRoutes.deviceControl),
-                ),
-                const SizedBox(height: 4),
-                _buildMenuItem(
-                  context,
-                  title: 'Setpoint',
-                  icon: Icons.thermostat_outlined,
-                  route: AppRoutes.setpoint,
-                  isSelected: currentLocation.startsWith(AppRoutes.setpoint),
+                  title: 'Control & Setpoint',
+                  icon: Icons.tune_rounded,
+                  route: AppRoutes.controlSetpoint,
+                  isSelected:
+                      currentLocation.startsWith(AppRoutes.controlSetpoint) ||
+                          currentLocation.startsWith(AppRoutes.deviceControl) ||
+                          currentLocation.startsWith(AppRoutes.setpoint),
                 ),
                 const SizedBox(height: 4),
                 _buildMenuItem(
@@ -111,14 +105,6 @@ class AppSidebar extends StatelessWidget {
                   icon: Icons.bar_chart_rounded,
                   route: AppRoutes.monitoring,
                   isSelected: currentLocation.startsWith(AppRoutes.monitoring),
-                ),
-                const SizedBox(height: 4),
-                _buildMenuItem(
-                  context,
-                  title: 'Alarm & Notifikasi',
-                  icon: Icons.notifications,
-                  route: AppRoutes.notifications,
-                  isSelected: currentLocation.startsWith(AppRoutes.notifications),
                 ),
                 const SizedBox(height: 4),
                 _buildMenuItem(
@@ -211,19 +197,13 @@ class AppSidebar extends StatelessWidget {
       child: InkWell(
         onTap: () async {
           if (!isSelected) {
-            // Navigation guard saat meninggalkan Setpoint dengan perubahan yang belum disimpan
-            if (currentLocation.startsWith(AppRoutes.setpoint) &&
+            // Navigation guard saat meninggalkan Setpoint / Control & Setpoint dengan perubahan yang belum disimpan
+            if ((currentLocation.startsWith(AppRoutes.controlSetpoint) ||
+                    currentLocation.startsWith(AppRoutes.setpoint) ||
+                    currentLocation.startsWith(AppRoutes.deviceControl)) &&
                 SetpointProtection.hasUnsavedChanges) {
               final proceed =
                   await SetpointProtection.confirmNavigation(context);
-              if (!proceed) return;
-            }
-            if (!context.mounted) return;
-            // Navigation guard saat meninggalkan Kalibrasi Sensor dengan perubahan yang belum disimpan
-            if (currentLocation.startsWith(AppRoutes.settingsCalibration) &&
-                CalibrationProtection.hasUnsavedChanges) {
-              final proceed =
-                  await CalibrationProtection.confirmNavigation(context);
               if (!proceed) return;
             }
             if (context.mounted) {

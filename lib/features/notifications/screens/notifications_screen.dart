@@ -5,6 +5,10 @@ import '../../../core/theme/app_typography.dart';
 import '../models/alarm_event.dart';
 import '../widgets/alarm_event_card.dart';
 import '../widgets/alarm_summary_card.dart';
+import '../../devices/services/device_controller.dart';
+import '../../devices/widgets/device_selector.dart';
+import '../services/notification_controller.dart';
+import '../widgets/notification_bell_button.dart';
 
 /// Screen utama untuk modul Alarm & Notifikasi
 class NotificationsScreen extends StatefulWidget {
@@ -17,7 +21,8 @@ class NotificationsScreen extends StatefulWidget {
 class _NotificationsScreenState extends State<NotificationsScreen> {
   String _selectedFilter = 'All';
 
-  final List<AlarmEvent> _events = AlarmEvent.initialEvents;
+  List<AlarmEvent> get _events =>
+      NotificationController.instance.getEventsForSlave(DeviceController.instance.selectedSlaveKey);
 
   List<AlarmEvent> get _filteredEvents {
     switch (_selectedFilter) {
@@ -44,17 +49,23 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = context.isDesktop;
-    final displayedEvents = _filteredEvents;
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        DeviceController.instance,
+        NotificationController.instance,
+      ]),
+      builder: (context, _) {
+        final isDesktop = context.isDesktop;
+        final displayedEvents = _filteredEvents;
 
-    return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
-      body: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // 1. Header Konsisten
-            _buildHeader(context),
+        return Scaffold(
+          backgroundColor: const Color(0xFFF8FAFC),
+          body: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // 1. Header Konsisten
+                _buildHeader(context),
 
             const Divider(
               height: 1,
@@ -115,6 +126,8 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
         ),
       ),
     );
+  },
+);
   }
 
   /// Header Alarm & Notifikasi yang konsisten dengan halaman lain
@@ -136,14 +149,43 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Alarm & Notifikasi',
-                  style: TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.lightTextPrimary,
-                    letterSpacing: -0.5,
-                  ),
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 10,
+                  runSpacing: 4,
+                  children: [
+                    const Text(
+                      'Alarm & Notifikasi',
+                      style: TextStyle(
+                        fontSize: 24,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.lightTextPrimary,
+                        letterSpacing: -0.5,
+                      ),
+                    ),
+                    Container(
+                      key: const Key('active_device_badge_notifications'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(
+                          color: const Color(0xFFE2E8F0),
+                        ),
+                      ),
+                      child: Text(
+                        DeviceController.instance.selectedSlave.displayName,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.primary,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 const SizedBox(height: 3),
                 Text(
@@ -153,31 +195,47 @@ class _NotificationsScreenState extends State<NotificationsScreen> {
                     fontSize: 12,
                   ),
                 ),
+                if (!isDesktop) ...[
+                  const SizedBox(height: 10),
+                  const DeviceSelector(compact: true),
+                ],
               ],
             ),
           ),
           const SizedBox(width: 16),
 
-          // Waktu & Tanggal
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
+          // Aksi Kanan: Bell Notifikasi + Waktu & Tanggal
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              const Text(
-                '14:32',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.primary,
-                  letterSpacing: -0.5,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                '26 Apr 2025',
-                style: AppTypography.bodySmall.copyWith(
-                  color: AppColors.lightTextSecondary,
-                  fontSize: 11,
-                ),
+              if (isDesktop) ...[
+                const DeviceSelector(compact: true),
+                const SizedBox(width: 14),
+                const NotificationBellButton(),
+                const SizedBox(width: 16),
+              ],
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  const Text(
+                    '14:32',
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.primary,
+                      letterSpacing: -0.5,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '26 Apr 2025',
+                    style: AppTypography.bodySmall.copyWith(
+                      color: AppColors.lightTextSecondary,
+                      fontSize: 11,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),

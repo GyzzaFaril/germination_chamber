@@ -10,6 +10,9 @@ import '../widgets/discard_confirm_dialog.dart';
 import '../widgets/setpoint_card.dart';
 import '../widgets/setpoint_stepper_row.dart';
 import '../widgets/ventilation_defaults_card.dart';
+import '../../devices/services/device_controller.dart';
+import '../../devices/widgets/device_selector.dart';
+import '../../notifications/widgets/notification_bell_button.dart';
 
 /// Screen utama modul Setpoint dengan dukungan Unsaved Changes Protection
 class SetpointScreen extends StatefulWidget {
@@ -134,6 +137,40 @@ class _SetpointScreenState extends State<SetpointScreen> {
       onDiscard: _discardChanges,
       onSave: _saveChangesSilently,
     );
+
+    // Sinkronisasi saat device aktif berubah
+    DeviceController.instance.addListener(_handleDeviceChanged);
+  }
+
+  void _handleDeviceChanged() {
+    if (!mounted) return;
+    setState(() {
+      _savedState = SetpointProtection.savedData;
+      _draftState = SetpointProtection.savedData;
+      _savedIntakeDefault = _savedState.intakeFanSpeed;
+      _savedExhaustDefault = _savedState.exhaustFanSpeed;
+      _savedBlowerDelaySeconds = _savedState.blowerDelay;
+
+      _tempSetpointController.text =
+          _draftState.tempSetpoint.toStringAsFixed(1);
+      _tempUpperController.text = _draftState.tempUpper.toStringAsFixed(1);
+      _tempLowerController.text = _draftState.tempLower.toStringAsFixed(1);
+
+      _humiditySetpointController.text =
+          _draftState.humiditySetpoint.toString();
+      _humidityUpperController.text = _draftState.humidityUpper.toString();
+      _humidityLowerController.text = _draftState.humidityLower.toString();
+
+      _lightSetpointController.text = _draftState.lightSetpoint.toString();
+      _lightUpperController.text = _draftState.lightUpper.toString();
+      _lightLowerController.text = _draftState.lightLower.toString();
+
+      _intakeController.text = _draftState.intakeFanSpeed.toString();
+      _exhaustController.text = _draftState.exhaustFanSpeed.toString();
+
+      _delayBlowerController.text = _draftState.blowerDelay.toString();
+      _mistOffController.text = _draftState.mistOff.toString();
+    });
   }
 
   void _initControllersAndFocus() {
@@ -278,6 +315,7 @@ class _SetpointScreenState extends State<SetpointScreen> {
   @override
   void dispose() {
     SetpointProtection.unregister();
+    DeviceController.instance.removeListener(_handleDeviceChanged);
 
     _tempSetpointController.dispose();
     _tempUpperController.dispose();
@@ -897,10 +935,17 @@ class _SetpointScreenState extends State<SetpointScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (isDesktop)
-                      _buildDesktopLayout()
-                    else
-                      _buildMobileLayout(),
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        if (constraints.maxWidth >= 1050) {
+                          return _buildDesktopLayout();
+                        } else if (constraints.maxWidth >= 680) {
+                          return _buildTabletLayout();
+                        } else {
+                          return _buildMobileLayout();
+                        }
+                      },
+                    ),
 
                     const SizedBox(height: 18),
 
@@ -928,16 +973,22 @@ class _SetpointScreenState extends State<SetpointScreen> {
         horizontal: isDesktop ? 28.0 : 16.0,
         vertical: 18.0,
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        crossAxisAlignment: CrossAxisAlignment.center,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
           // Judul, Indikator Unsaved changes, & Subtitle
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
+                Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 10,
+                  runSpacing: 6,
                   children: [
                     const Text(
                       'Setpoint',
@@ -948,8 +999,37 @@ class _SetpointScreenState extends State<SetpointScreen> {
                         letterSpacing: -0.5,
                       ),
                     ),
+                    const SizedBox(width: 10),
+                    ListenableBuilder(
+                      listenable: DeviceController.instance,
+                      builder: (context, _) {
+                        final slave = DeviceController.instance.selectedSlave;
+                        return Container(
+                          key: const Key('active_device_badge_setpoint'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF1F5F9),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: const Color(0xFFE2E8F0),
+                            ),
+                          ),
+                          child: Text(
+                            slave.displayName,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.primary,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
                     if (hasUnsavedChanges) ...[
-                      const SizedBox(width: 14),
+                      const SizedBox(width: 12),
                       Container(
                         key: const Key('unsaved_changes_header_indicator'),
                         padding: const EdgeInsets.symmetric(
@@ -1002,127 +1082,258 @@ class _SetpointScreenState extends State<SetpointScreen> {
           ),
           const SizedBox(width: 16),
 
-          // Waktu & Tanggal
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
+          // Aksi Kanan: Selector Chamber (Desktop) + Bell Notifikasi + Waktu & Tanggal
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              const Text(
-                '14:32',
-                style: TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.primary,
-                  letterSpacing: -0.5,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                '26 Apr 2025',
-                style: AppTypography.bodySmall.copyWith(
-                  color: AppColors.lightTextSecondary,
-                  fontSize: 11,
-                ),
+              if (isDesktop) ...[
+                const DeviceSelector(compact: true),
+                const SizedBox(width: 14),
+                const NotificationBellButton(),
+                const SizedBox(width: 16),
+              ],
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  const Text(
+                    '14:32',
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.primary,
+                      letterSpacing: -0.5,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    '26 Apr 2025',
+                    style: AppTypography.bodySmall.copyWith(
+                      color: AppColors.lightTextSecondary,
+                      fontSize: 11,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
         ],
       ),
-    );
+      if (!isDesktop) ...[
+        const SizedBox(height: 12),
+        const DeviceSelector(compact: true, width: double.infinity),
+      ],
+    ],
+  ),
+);
+
   }
 
   /// Sticky Action Bar di bagian bawah layar saat terdapat perubahan belum disimpan
   Widget _buildStickyActionBar(bool isDesktop) {
-    return Container(
-      key: const Key('setpoint_sticky_action_bar'),
-      width: double.infinity,
-      padding: EdgeInsets.symmetric(
-        horizontal: isDesktop ? 28.0 : 16.0,
-        vertical: 14.0,
-      ),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        border: const Border(
-          top: BorderSide(color: AppColors.lightBorder, width: 1.0),
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
-            offset: const Offset(0, -3),
-            blurRadius: 8,
-          ),
-        ],
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          // Kiri: Info perubahan
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.info_outline, size: 18, color: AppColors.primary),
-              const SizedBox(width: 8),
-              Text(
-                modifiedParametersCount > 0
-                    ? 'Unsaved changes ($modifiedParametersCount)'
-                    : 'Unsaved changes',
-                style: const TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
-                  color: AppColors.lightTextPrimary,
-                ),
-              ),
-            ],
-          ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final isCompact = constraints.maxWidth < 850;
 
-          // Kanan: [Discard changes] [Apply changes]
-          Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              OutlinedButton(
-                key: const Key('action_bar_discard_btn'),
-                onPressed: _promptDiscardChanges,
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: AppColors.lightTextPrimary,
-                  backgroundColor: Colors.white,
-                  side: const BorderSide(color: Color(0xFFCBD5E1), width: 1.0),
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                ),
-                child: const Text(
-                  'Discard changes',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
+        if (isCompact) {
+          return Container(
+            key: const Key('setpoint_sticky_action_bar'),
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(
+              horizontal: 16.0,
+              vertical: 12.0,
+            ),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              border: const Border(
+                top: BorderSide(color: AppColors.lightBorder, width: 1.0),
               ),
-              const SizedBox(width: 12),
-              ElevatedButton(
-                key: const Key('action_bar_apply_btn'),
-                onPressed: _saveChanges,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primary,
-                  foregroundColor: Colors.white,
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(6),
-                  ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.04),
+                  offset: const Offset(0, -3),
+                  blurRadius: 8,
                 ),
-                child: const Text(
-                  'Apply changes',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
+              ],
+            ),
+            child: SafeArea(
+              top: false,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.info_outline, size: 18, color: AppColors.primary),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          modifiedParametersCount > 0
+                              ? 'Unsaved changes ($modifiedParametersCount)'
+                              : 'Unsaved changes',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: AppColors.lightTextPrimary,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
                   ),
-                ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton(
+                          key: const Key('action_bar_discard_btn'),
+                          onPressed: _promptDiscardChanges,
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppColors.lightTextPrimary,
+                            backgroundColor: Colors.white,
+                            side: const BorderSide(color: Color(0xFFCBD5E1), width: 1.0),
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                          ),
+                          child: const Text(
+                            'Discard changes',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: ElevatedButton(
+                          key: const Key('action_bar_apply_btn'),
+                          onPressed: _saveChanges,
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppColors.primary,
+                            foregroundColor: Colors.white,
+                            elevation: 0,
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                          ),
+                          child: const Text(
+                            'Apply changes',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
+        return Container(
+          key: const Key('setpoint_sticky_action_bar'),
+          width: double.infinity,
+          padding: const EdgeInsets.symmetric(
+            horizontal: 28.0,
+            vertical: 14.0,
+          ),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            border: const Border(
+              top: BorderSide(color: AppColors.lightBorder, width: 1.0),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.04),
+                offset: const Offset(0, -3),
+                blurRadius: 8,
               ),
             ],
           ),
-        ],
-      ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              // Kiri: Info perubahan
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.info_outline, size: 18, color: AppColors.primary),
+                  const SizedBox(width: 8),
+                  Text(
+                    modifiedParametersCount > 0
+                        ? 'Unsaved changes ($modifiedParametersCount)'
+                        : 'Unsaved changes',
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.lightTextPrimary,
+                    ),
+                  ),
+                ],
+              ),
+
+              // Kanan: [Discard changes] [Apply changes]
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  OutlinedButton(
+                    key: const Key('action_bar_discard_btn'),
+                    onPressed: _promptDiscardChanges,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.lightTextPrimary,
+                      backgroundColor: Colors.white,
+                      side: const BorderSide(color: Color(0xFFCBD5E1), width: 1.0),
+                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                    ),
+                    child: const Text(
+                      'Discard changes',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  ElevatedButton(
+                    key: const Key('action_bar_apply_btn'),
+                    onPressed: _saveChanges,
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.primary,
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                    ),
+                    child: const Text(
+                      'Apply changes',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -1170,7 +1381,45 @@ class _SetpointScreenState extends State<SetpointScreen> {
     );
   }
 
-  /// Susunan Kolom Responsif untuk Mobile / Tablet
+  /// Susunan 2 Kolom Tablet / Layar Menengah (680px <= width < 1050px)
+  Widget _buildTabletLayout() {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // KOLOM 1: Temperature, Cahaya, Parameter Lainnya
+        Expanded(
+          flex: 1,
+          child: Column(
+            children: [
+              _buildTemperatureCard(),
+              const SizedBox(height: 18),
+              _buildCahayaCard(),
+              const SizedBox(height: 18),
+              _buildParameterLainnyaCard(),
+            ],
+          ),
+        ),
+
+        const SizedBox(width: 18),
+
+        // KOLOM 2: Kelembapan, Ventilasi (Kipas), Ventilation defaults
+        Expanded(
+          flex: 1,
+          child: Column(
+            children: [
+              _buildKelembapanCard(),
+              const SizedBox(height: 18),
+              _buildVentilasiCard(),
+              const SizedBox(height: 18),
+              _buildVentilationDefaultsCard(),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Susunan Kolom Responsif untuk Mobile / Layar Sempit (< 680px)
   Widget _buildMobileLayout() {
     return Column(
       children: [

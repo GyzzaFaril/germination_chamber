@@ -59,115 +59,128 @@ class ChamberStatusCard extends StatelessWidget {
 
           const SizedBox(height: 18),
 
-          // Layout 2 Kolom Status Read-Only
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Kolom 1: Mode, Mist Maker, Blower
-              Expanded(
-                child: Column(
-                  children: [
-                    _buildStatusRow(
-                      label: 'Mode',
-                      valueWidget: _buildBadge(
-                        text: mode,
-                        bgColor: const Color(0xFFF0FDF4),
-                        textColor: AppColors.primary,
-                        borderColor: const Color(0xFFBBF7D0),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    _buildStatusRow(
-                      label: 'Mist Maker',
-                      valueWidget: _buildBadge(
-                        text: mistMaker,
-                        bgColor: mistMaker == 'ON'
-                            ? const Color(0xFFF0FDF4)
-                            : const Color(0xFFF1F5F9),
-                        textColor: mistMaker == 'ON'
-                            ? AppColors.primary
-                            : AppColors.lightTextSecondary,
-                        borderColor: mistMaker == 'ON'
-                            ? const Color(0xFFBBF7D0)
-                            : const Color(0xFFE2E8F0),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    _buildStatusRow(
-                      label: 'Blower',
-                      valueWidget: _buildBadge(
-                        text: blower,
-                        bgColor: blower == 'ON'
-                            ? const Color(0xFFF0FDF4)
-                            : const Color(0xFFF1F5F9),
-                        textColor: blower == 'ON'
-                            ? AppColors.primary
-                            : AppColors.lightTextSecondary,
-                        borderColor: blower == 'ON'
-                            ? const Color(0xFFBBF7D0)
-                            : const Color(0xFFE2E8F0),
-                      ),
-                    ),
-                  ],
+          // Layout Status Responsif: 1 kolom saat sempit, 2 kolom saat lebar
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final isNarrow = constraints.maxWidth < 360;
+
+              final col1Children = [
+                _buildStatusRow(
+                  label: 'Mode',
+                  valueWidget: _buildBadge(
+                    text: mode,
+                    bgColor: const Color(0xFFF0FDF4),
+                    textColor: AppColors.primary,
+                    borderColor: const Color(0xFFBBF7D0),
+                  ),
                 ),
-              ),
+                const SizedBox(height: 14),
+                _buildStatusRow(
+                  label: 'Mist Maker',
+                  valueWidget: _buildBadge(
+                    text: mistMaker,
+                    bgColor: mistMaker == 'ON'
+                        ? const Color(0xFFF0FDF4)
+                        : const Color(0xFFF1F5F9),
+                    textColor: mistMaker == 'ON'
+                        ? AppColors.primary
+                        : AppColors.lightTextSecondary,
+                    borderColor: mistMaker == 'ON'
+                        ? const Color(0xFFBBF7D0)
+                        : const Color(0xFFE2E8F0),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                _buildStatusRow(
+                  label: 'Blower',
+                  valueWidget: _buildBadge(
+                    text: blower,
+                    bgColor: blower == 'ON'
+                        ? const Color(0xFFF0FDF4)
+                        : const Color(0xFFF1F5F9),
+                    textColor: blower == 'ON'
+                        ? AppColors.primary
+                        : AppColors.lightTextSecondary,
+                    borderColor: blower == 'ON'
+                        ? const Color(0xFFBBF7D0)
+                        : const Color(0xFFE2E8F0),
+                  ),
+                ),
+              ];
 
-              const SizedBox(width: 24),
-
-              // Kolom 2: Intake Fan, Exhaust Fan, System
-              Expanded(
-                child: Column(
-                  children: [
-                    _buildStatusRow(
-                      label: 'Intake Fan',
-                      valueWidget: Text(
-                        intakeFan,
-                        style: const TextStyle(
-                          fontSize: 13.5,
+              final col2Children = [
+                _buildStatusRow(
+                  label: 'Intake Fan',
+                  valueWidget: Text(
+                    intakeFan,
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.lightTextPrimary,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                _buildStatusRow(
+                  label: 'Exhaust Fan',
+                  valueWidget: Text(
+                    exhaustFan,
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: AppColors.lightTextPrimary,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                _buildStatusRow(
+                  label: 'System',
+                  valueWidget: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.circle,
+                        size: 7,
+                        color: system.toLowerCase() == 'offline'
+                            ? const Color(0xFF64748B)
+                            : AppColors.primary,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        system,
+                        key: const Key('chamber_status_system_value'),
+                        style: TextStyle(
+                          fontSize: 13,
                           fontWeight: FontWeight.w600,
-                          color: AppColors.lightTextPrimary,
+                          color: system.toLowerCase() == 'offline'
+                              ? const Color(0xFF64748B)
+                              : AppColors.primary,
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 14),
-                    _buildStatusRow(
-                      label: 'Exhaust Fan',
-                      valueWidget: Text(
-                        exhaustFan,
-                        style: const TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.lightTextPrimary,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 14),
-                    _buildStatusRow(
-                      label: 'System',
-                      valueWidget: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.circle,
-                            size: 7,
-                            color: AppColors.primary,
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            system,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.primary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ],
+              ];
+
+              if (isNarrow) {
+                return Column(
+                  children: [
+                    ...col1Children,
+                    const SizedBox(height: 14),
+                    ...col2Children,
+                  ],
+                );
+              }
+
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: Column(children: col1Children)),
+                  const SizedBox(width: 24),
+                  Expanded(child: Column(children: col2Children)),
+                ],
+              );
+            },
           ),
         ],
       ),
@@ -181,14 +194,18 @@ class ChamberStatusCard extends StatelessWidget {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Text(
-          label,
-          style: const TextStyle(
-            fontSize: 13,
-            fontWeight: FontWeight.w500,
-            color: AppColors.lightTextSecondary,
+        Flexible(
+          child: Text(
+            label,
+            style: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: AppColors.lightTextSecondary,
+            ),
+            overflow: TextOverflow.ellipsis,
           ),
         ),
+        const SizedBox(width: 8),
         valueWidget,
       ],
     );

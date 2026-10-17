@@ -24,7 +24,11 @@ class CurrentSensorCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isOffline = status.toLowerCase() == 'offline';
+    final statusColor = isOffline ? const Color(0xFF64748B) : AppColors.primary;
+
     return Container(
+      key: Key('current_sensor_card_${label.toLowerCase().replaceAll(' ', '_')}'),
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       decoration: BoxDecoration(
         color: Colors.white,
@@ -76,13 +80,18 @@ class CurrentSensorCard extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.baseline,
             textBaseline: TextBaseline.alphabetic,
             children: [
-              Text(
-                value,
-                style: const TextStyle(
-                  fontSize: 22,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.lightTextPrimary,
-                  letterSpacing: -0.5,
+              Flexible(
+                child: Text(
+                  value,
+                  key: Key('current_sensor_val_${label.toLowerCase().replaceAll(' ', '_')}'),
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1,
+                  style: const TextStyle(
+                    fontSize: 22,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.lightTextPrimary,
+                    letterSpacing: -0.5,
+                  ),
                 ),
               ),
               const SizedBox(width: 5),
@@ -102,18 +111,23 @@ class CurrentSensorCard extends StatelessWidget {
           // Baris 3: Status singkat
           Row(
             children: [
-              const Icon(
+              Icon(
                 Icons.circle,
                 size: 6,
-                color: AppColors.primary,
+                color: statusColor,
               ),
               const SizedBox(width: 5),
-              Text(
-                status,
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w500,
-                  color: AppColors.primary,
+              Expanded(
+                child: Text(
+                  status,
+                  key: Key('current_sensor_status_${label.toLowerCase().replaceAll(' ', '_')}'),
+                  overflow: TextOverflow.ellipsis,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                    color: statusColor,
+                  ),
                 ),
               ),
             ],

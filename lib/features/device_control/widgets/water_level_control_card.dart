@@ -20,7 +20,12 @@ class WaterLevelControlCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isOffline = status.toLowerCase() == 'offline';
+    final statusColor =
+        isOffline ? const Color(0xFF64748B) : AppColors.primary;
+
     return Container(
+      key: const Key('water_level_control_card'),
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       decoration: BoxDecoration(
@@ -36,13 +41,13 @@ class WaterLevelControlCard extends StatelessWidget {
             width: 44,
             height: 44,
             decoration: BoxDecoration(
-              color: const Color(0xFFE0F2FE),
+              color: isOffline ? const Color(0xFFF1F5F9) : const Color(0xFFE0F2FE),
               borderRadius: BorderRadius.circular(10),
             ),
-            child: const Icon(
+            child: Icon(
               Icons.water_drop,
               size: 26,
-              color: Color(0xFF0284C7),
+              color: isOffline ? const Color(0xFF94A3B8) : const Color(0xFF0284C7),
             ),
           );
 
@@ -74,10 +79,11 @@ class WaterLevelControlCard extends StatelessWidget {
             width: 70,
             child: Text(
               percentage,
-              style: const TextStyle(
+              key: const Key('water_level_control_percentage'),
+              style: TextStyle(
                 fontSize: 15,
                 fontWeight: FontWeight.w700,
-                color: AppColors.primary,
+                color: statusColor,
               ),
             ),
           );
@@ -87,10 +93,11 @@ class WaterLevelControlCard extends StatelessWidget {
             width: 170,
             child: Text(
               status,
-              style: const TextStyle(
+              key: const Key('water_level_control_status'),
+              style: TextStyle(
                 fontSize: 15,
                 fontWeight: FontWeight.w700,
-                color: AppColors.primary,
+                color: statusColor,
               ),
             ),
           );
@@ -112,19 +119,21 @@ class WaterLevelControlCard extends StatelessWidget {
                   children: [
                     Text(
                       status,
-                      style: const TextStyle(
+                      key: const Key('water_level_control_status'),
+                      style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w700,
-                        color: AppColors.primary,
+                        color: statusColor,
                       ),
                     ),
                     const SizedBox(height: 2),
                     Text(
                       percentage,
-                      style: const TextStyle(
+                      key: const Key('water_level_control_percentage'),
+                      style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w700,
-                        color: AppColors.primary,
+                        color: statusColor,
                       ),
                     ),
                   ],

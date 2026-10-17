@@ -46,14 +46,18 @@ class WaterLevelCard extends StatelessWidget {
             children: [
               Text(
                 status,
-                style: const TextStyle(
+                key: const Key('dashboard_water_level_status'),
+                style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
-                  color: AppColors.primary,
+                  color: status.toLowerCase() == 'offline'
+                      ? const Color(0xFF64748B)
+                      : AppColors.primary,
                 ),
               ),
               Text(
-                '$percentage %',
+                status.toLowerCase() == 'offline' ? '-- %' : '$percentage %',
+                key: const Key('dashboard_water_level_percentage'),
                 style: const TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w700,

@@ -4,33 +4,12 @@ import '../../../core/responsive/responsive_context.dart';
 import '../../../core/routing/app_routes.dart';
 import '../../../core/theme/app_colors.dart';
 import '../services/settings_controller.dart';
-import '../widgets/reset_confirm_dialog.dart';
 import '../widgets/settings_header.dart';
 import '../widgets/settings_menu_card.dart';
 
-/// Screen utama untuk modul Pengaturan
+/// Screen utama untuk modul Pengaturan (4 Submenu: Date & Time, Appearance, Language, System Information)
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
-
-  Future<void> _handleReset(BuildContext context) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => const ResetConfirmDialog(),
-    );
-
-    if (confirmed == true && context.mounted) {
-      SettingsController.instance.resetToDefault();
-      ScaffoldMessenger.of(context).clearSnackBars();
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Settings restored to default'),
-          backgroundColor: AppColors.primary,
-          duration: Duration(seconds: 2),
-        ),
-      );
-    }
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -69,22 +48,7 @@ class SettingsScreen extends StatelessWidget {
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          // 1. Sensor Calibration
-                          SettingsMenuCard(
-                            key: const Key('settings_menu_calibration'),
-                            icon: Icons.tune,
-                            title: 'Sensor Calibration',
-                            subtitle:
-                                'Adjust sensor readings and calibration offsets',
-                            iconColor: AppColors.primary,
-                            iconBackgroundColor: const Color(0xFFF0FDF4),
-                            onTap: () =>
-                                context.go(AppRoutes.settingsCalibration),
-                          ),
-
-                          const SizedBox(height: 12),
-
-                          // 2. Date & Time
+                          // 1. Date & Time
                           SettingsMenuCard(
                             key: const Key('settings_menu_date_time'),
                             icon: Icons.schedule_rounded,
@@ -98,7 +62,7 @@ class SettingsScreen extends StatelessWidget {
 
                           const SizedBox(height: 12),
 
-                          // 3. Appearance
+                          // 2. Appearance
                           SettingsMenuCard(
                             key: const Key('settings_menu_appearance'),
                             icon: Icons.palette_outlined,
@@ -112,7 +76,7 @@ class SettingsScreen extends StatelessWidget {
 
                           const SizedBox(height: 12),
 
-                          // 4. Language
+                          // 3. Language
                           SettingsMenuCard(
                             key: const Key('settings_menu_language'),
                             icon: Icons.language_rounded,
@@ -126,7 +90,7 @@ class SettingsScreen extends StatelessWidget {
 
                           const SizedBox(height: 12),
 
-                          // 5. System Information
+                          // 4. System Information
                           SettingsMenuCard(
                             key: const Key('settings_menu_system_info'),
                             icon: Icons.info_outline_rounded,
@@ -141,15 +105,17 @@ class SettingsScreen extends StatelessWidget {
 
                           const SizedBox(height: 12),
 
-                          // 6. Reset Settings
+                          // 5. Germination Chambers
                           SettingsMenuCard(
-                            key: const Key('settings_menu_reset'),
-                            icon: Icons.restore_rounded,
-                            title: 'Reset Settings',
-                            subtitle: 'Restore application settings to default',
-                            iconColor: AppColors.error,
-                            iconBackgroundColor: const Color(0xFFFEF2F2),
-                            onTap: () => _handleReset(context),
+                            key: const Key('settings_menu_chambers'),
+                            icon: Icons.meeting_room_outlined,
+                            title: 'Germination Chambers',
+                            subtitle:
+                                'Manage chamber slaves, names and configurations',
+                            iconColor: const Color(0xFF16A34A),
+                            iconBackgroundColor: const Color(0xFFF0FDF4),
+                            onTap: () =>
+                                context.go(AppRoutes.settingsChambers),
                           ),
                         ],
                       );

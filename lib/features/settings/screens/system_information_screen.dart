@@ -6,6 +6,7 @@ import '../../../core/routing/app_routes.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_radius.dart';
 import '../widgets/settings_header.dart';
+import '../../devices/services/device_controller.dart';
 
 /// Sub-page read-only untuk menampilkan Informasi Sistem, Controller, dan Perangkat Keras
 class SystemInformationScreen extends StatelessWidget {
@@ -70,27 +71,39 @@ class SystemInformationScreen extends StatelessWidget {
                       const SizedBox(height: 16),
 
                       // SECTION 2: CONTROLLER
-                      _buildSectionCard(
-                        icon: Icons.memory_rounded,
-                        iconColor: AppColors.primary,
-                        iconBg: const Color(0xFFF0FDF4),
-                        title: 'Controller',
-                        rows: const [
-                          _InfoRow(
-                            label: 'Controller',
-                            value: 'Germination Chamber Controller',
-                          ),
-                          _InfoRow(
-                            label: 'Connection',
-                            value: 'Online',
-                            isStatus: true,
-                            statusColor: AppColors.primary,
-                          ),
-                          _InfoRow(
-                            label: 'Firmware',
-                            value: '---',
-                          ),
-                        ],
+                      ListenableBuilder(
+                        listenable: DeviceController.instance,
+                        builder: (context, _) {
+                          final slave = DeviceController.instance.selectedSlave;
+                          return _buildSectionCard(
+                            icon: Icons.memory_rounded,
+                            iconColor: AppColors.primary,
+                            iconBg: const Color(0xFFF0FDF4),
+                            title: 'Controller',
+                            rows: [
+                              const _InfoRow(
+                                label: 'Controller',
+                                value: 'Germination Chamber Controller',
+                              ),
+                              _InfoRow(
+                                label: 'Unit Controller',
+                                value: slave.controllerName,
+                              ),
+                              _InfoRow(
+                                label: 'Connection',
+                                value: slave.statusLabel,
+                                isStatus: true,
+                                statusColor: slave.isOnline
+                                    ? AppColors.primary
+                                    : AppColors.error,
+                              ),
+                              const _InfoRow(
+                                label: 'Firmware',
+                                value: '---',
+                              ),
+                            ],
+                          );
+                        },
                       ),
 
                       const SizedBox(height: 16),

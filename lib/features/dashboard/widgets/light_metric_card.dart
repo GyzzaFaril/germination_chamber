@@ -53,7 +53,7 @@ class LightMetricCard extends StatelessWidget {
 
           // Nilai Lux
           Text(
-            '$lux lux',
+            status.toLowerCase() == 'offline' ? '-- lux' : '$lux lux',
             style: const TextStyle(
               fontSize: 22,
               fontWeight: FontWeight.w700,
@@ -70,10 +70,12 @@ class LightMetricCard extends StatelessWidget {
             children: [
               Text(
                 status,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
-                  color: AppColors.primary,
+                  color: status.toLowerCase() == 'offline'
+                      ? const Color(0xFF64748B)
+                      : AppColors.primary,
                 ),
               ),
               const SizedBox(width: 8),

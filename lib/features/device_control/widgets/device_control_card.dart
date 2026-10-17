@@ -16,11 +16,13 @@ class DeviceControlCard extends StatelessWidget {
   final String title;
   final String description;
   final bool isMistMaker;
+  final bool isLamp;
+  final bool isManualOnly;
   final bool isAutoMode;
   final String statusText;
   final DeviceControlType controlType;
 
-  // Props untuk Toggle (Mist Maker & Blower)
+  // Props untuk Toggle (Mist Maker, Blower, Lampu)
   final bool isOn;
   final ValueChanged<bool>? onToggleChanged;
 
@@ -36,6 +38,8 @@ class DeviceControlCard extends StatelessWidget {
     required this.title,
     required this.description,
     this.isMistMaker = false,
+    this.isLamp = false,
+    this.isManualOnly = false,
     required this.isAutoMode,
     required this.statusText,
     required this.controlType,
@@ -91,6 +95,7 @@ class DeviceControlCard extends StatelessWidget {
             width: 70,
             child: Text(
               statusText,
+              key: Key('val_$title'),
               style: TextStyle(
                 fontSize: 15,
                 fontWeight: FontWeight.w700,
@@ -102,28 +107,40 @@ class DeviceControlCard extends StatelessWidget {
           // Kolom MODE dengan fixed width
           final pillsWidget = SizedBox(
             width: 170,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _buildPill(
-                  title: 'Auto',
-                  isActive: isAutoMode,
-                  onTap: () => onModeToggle?.call(true),
-                ),
-                const SizedBox(width: 8),
-                _buildPill(
-                  title: 'Manual',
-                  isActive: !isAutoMode,
-                  onTap: () => onModeToggle?.call(false),
-                ),
-              ],
-            ),
+            child: isManualOnly
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _buildPill(
+                        title: 'Manual',
+                        isActive: true,
+                        onTap: () {},
+                      ),
+                    ],
+                  )
+                : Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _buildPill(
+                        title: 'Auto',
+                        isActive: isAutoMode,
+                        onTap: () => onModeToggle?.call(true),
+                      ),
+                      const SizedBox(width: 8),
+                      _buildPill(
+                        title: 'Manual',
+                        isActive: !isAutoMode,
+                        onTap: () => onModeToggle?.call(false),
+                      ),
+                    ],
+                  ),
           );
 
           // Kolom MANUAL CONTROL (hanya tampil jika MANUAL)
+          final showManualControl = !isAutoMode || isManualOnly;
           final manualControlWidget = SizedBox(
             width: 230,
-            child: isAutoMode
+            child: !showManualControl
                 ? const SizedBox.shrink()
                 : (controlType == DeviceControlType.toggle
                     ? Align(
@@ -149,11 +166,14 @@ class DeviceControlCard extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 12),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     pillsWidget,
-                    if (!isAutoMode) manualControlWidget,
+                    if (showManualControl) manualControlWidget,
                   ],
                 ),
               ],
@@ -192,6 +212,22 @@ class DeviceControlCard extends StatelessWidget {
           Icons.air,
           size: 26,
           color: Color(0xFF0284C7),
+        ),
+      );
+    }
+
+    if (isLamp) {
+      return Container(
+        width: 44,
+        height: 44,
+        decoration: BoxDecoration(
+          color: const Color(0xFFFEF3C7),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: const Icon(
+          Icons.lightbulb_outline,
+          size: 26,
+          color: Color(0xFFD97706),
         ),
       );
     }

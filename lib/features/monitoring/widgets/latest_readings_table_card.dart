@@ -37,36 +37,64 @@ class LatestReadingsTableCard extends StatelessWidget {
                 color: AppColors.lightTextPrimary,
               ),
               SizedBox(width: 10),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Latest Sensor Readings',
-                    style: TextStyle(
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.lightTextPrimary,
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Latest Sensor Readings',
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.lightTextPrimary,
+                      ),
                     ),
-                  ),
-                  SizedBox(height: 2),
-                  Text(
-                    'Most recent data from all sensors',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: AppColors.lightTextSecondary,
+                    SizedBox(height: 2),
+                    Text(
+                      'Most recent data from all sensors',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: AppColors.lightTextSecondary,
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ],
           ),
 
           const SizedBox(height: 18),
 
-          // Tabel Responsif
-          LayoutBuilder(
-            builder: (context, constraints) {
-              return SingleChildScrollView(
+          // Tabel Responsif atau Placeholder Offline
+          if (readings.isEmpty)
+            Container(
+              key: const Key('latest_readings_offline_placeholder'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(vertical: 24),
+              alignment: Alignment.center,
+              child: const Column(
+                children: [
+                  Icon(
+                    Icons.sensors_off_outlined,
+                    size: 32,
+                    color: Color(0xFF94A3B8),
+                  ),
+                  SizedBox(height: 8),
+                  Text(
+                    'Perangkat Offline — Tidak ada riwayat pembacaan sensor realtime',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w500,
+                      color: Color(0xFF64748B),
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            LayoutBuilder(
+              builder: (context, constraints) {
+                return SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: ConstrainedBox(
                   constraints: BoxConstraints(minWidth: constraints.maxWidth),

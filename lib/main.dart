@@ -2,10 +2,12 @@ import 'package:flutter/material.dart';
 import 'core/constants/app_constants.dart';
 import 'core/routing/app_router.dart';
 import 'core/theme/app_theme.dart';
+import 'features/mqtt/services/mqtt_service.dart';
 import 'features/settings/services/settings_controller.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  MqttService.instance.connect();
   runApp(const MainApp());
 }
 

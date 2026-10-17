@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../core/responsive/responsive_context.dart';
 import '../../core/theme/app_colors.dart';
+import '../../features/notifications/widgets/notification_bell_button.dart';
 import 'app_sidebar.dart';
 
 /// Shell utama aplikasi yang mengatur navigasi Desktop (Sidebar) dan Mobile (Drawer / Bar)
@@ -43,16 +44,24 @@ class MainShell extends StatelessWidget {
           children: [
             Icon(Icons.energy_savings_leaf, size: 24, color: Colors.white),
             SizedBox(width: 8),
-            Text(
-              'GERMINATION CHAMBER',
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.5,
+            Expanded(
+              child: Text(
+                'GERMINATION CHAMBER',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.5,
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ),
           ],
         ),
+        actions: const [
+          NotificationBellButton(isLight: true),
+          SizedBox(width: 8),
+        ],
       ),
       drawer: Drawer(
         child: AppSidebar(currentLocation: location),

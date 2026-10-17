@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import '../models/app_settings_data.dart';
-import '../models/sensor_calibration_data.dart';
 
 /// Centralized state controller for application settings
 class SettingsController extends ChangeNotifier {
@@ -21,7 +20,6 @@ class SettingsController extends ChangeNotifier {
   DateTime get selectedDate => _settings.selectedDate;
   TimeOfDay get selectedTime => _settings.selectedTime;
   String get timezone => _settings.timezone;
-  SensorCalibrationData get calibration => _settings.calibration;
 
   void updateThemeMode(ThemeMode mode) {
     if (_settings.themeMode == mode) return;
@@ -61,11 +59,6 @@ class SettingsController extends ChangeNotifier {
       selectedTime: selectedTime,
       timezone: timezone,
     );
-    notifyListeners();
-  }
-
-  void updateCalibration(SensorCalibrationData calibration) {
-    _settings = _settings.copyWith(calibration: calibration);
     notifyListeners();
   }
 

@@ -12,6 +12,9 @@ class SensorMetricCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final isOffline = metric.statusLabel?.toLowerCase() == 'offline' ||
+        metric.statusLabel?.toLowerCase() == 'device terputus';
+
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
@@ -62,7 +65,9 @@ class SensorMetricCard extends StatelessWidget {
               ),
               const SizedBox(width: 4),
               Text(
-                '${metric.temperature.toStringAsFixed(1)} °C',
+                isOffline
+                    ? '-- °C'
+                    : '${metric.temperature.toStringAsFixed(1)} °C',
                 style: const TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.w700,
@@ -89,11 +94,13 @@ class SensorMetricCard extends StatelessWidget {
                   ),
                   const SizedBox(width: 4),
                   Text(
-                    '${metric.humidity} %RH',
-                    style: const TextStyle(
+                    isOffline ? '-- %RH' : '${metric.humidity} %RH',
+                    style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
-                      color: AppColors.secondary,
+                      color: isOffline
+                          ? const Color(0xFF64748B)
+                          : AppColors.secondary,
                     ),
                   ),
                 ],

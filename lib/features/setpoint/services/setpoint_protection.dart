@@ -1,13 +1,38 @@
 import 'package:flutter/material.dart';
 import '../models/setpoint_data.dart';
 import '../widgets/unsaved_changes_dialog.dart';
+import '../../devices/services/device_controller.dart';
 
 /// Service singleton / registry untuk Navigation Guard dan manajemen proteksi perubahan yang belum disimpan
 class SetpointProtection {
   SetpointProtection._();
 
-  // Saved data persisten selama siklus hidup aplikasi
-  static SetpointData savedData = SetpointData.initial();
+  // Saved data persisten per slaveKey
+  static final Map<String, SetpointData> _slaveSavedData = {
+    'slave1': SetpointData.initial(),
+    'slave2': SetpointData.initial().copyWith(tempSetpoint: 27.0),
+    'slave3': SetpointData.initial().copyWith(tempSetpoint: 26.0),
+  };
+
+  /// Saved data sesuai selectedSlaveKey aktif
+  static SetpointData get savedData {
+    final key = DeviceController.instance.selectedSlaveKey;
+    return _slaveSavedData[key] ?? SetpointData.initial();
+  }
+
+  static set savedData(SetpointData data) {
+    final key = DeviceController.instance.selectedSlaveKey;
+    _slaveSavedData[key] = data;
+  }
+
+  /// Reset semua setpoint slave ke default
+  static void resetToDefault() {
+    _slaveSavedData['slave1'] = SetpointData.initial();
+    _slaveSavedData['slave2'] =
+        SetpointData.initial().copyWith(tempSetpoint: 27.0);
+    _slaveSavedData['slave3'] =
+        SetpointData.initial().copyWith(tempSetpoint: 26.0);
+  }
 
   // Active screen callbacks
   static bool Function()? _checkHasUnsavedChanges;
@@ -33,36 +58,36 @@ class SetpointProtection {
   }
 
   /// Apakah terdapat perubahan yang belum disimpan di halaman Setpoint
-  static bool get hasUnsavedChanges =>
-      _checkHasUnsavedChanges?.call() ?? false;
+  static bool get hasUnsavedChanges => _checkHasUnsavedChanges?.call() ?? false;
 
-  /// Eksekusi discard perubahan draft
-  static void discard() {
+  /// Membatalkan perubahan form Setpoint
+  static void discardChanges() {
     _onDiscard?.call();
   }
 
-  /// Eksekusi simpan perubahan draft
-  static void save() {
+  /// Menyimpan perubahan form Setpoint
+  static void saveChanges() {
     _onSave?.call();
   }
 
-  /// Menampilkan dialog konfirmasi unsaved changes saat user hendak bernavigasi meninggalkan Setpoint.
-  /// Mengembalikan `true` jika navigasi diizinkan untuk dilanjutkan, atau `false` jika user memilih 'Stay here'.
+  /// Menampilkan dialog konfirmasi sebelum berpindah rute
+  /// Mengembalikan `true` jika user memilih untuk berpindah (Discard),
+  /// atau `false` jika user membatalkan (Keep Editing).
   static Future<bool> confirmNavigation(BuildContext context) async {
     if (!hasUnsavedChanges) return true;
 
-    final result = await showDialog<UnsavedChangesAction>(
+    final action = await showDialog<UnsavedChangesAction>(
       context: context,
       barrierDismissible: false,
       builder: (context) => const UnsavedChangesDialog(),
     );
 
-    switch (result) {
-      case UnsavedChangesAction.save:
-        save();
-        return true;
+    switch (action) {
       case UnsavedChangesAction.discard:
-        discard();
+        discardChanges();
+        return true;
+      case UnsavedChangesAction.save:
+        saveChanges();
         return true;
       case UnsavedChangesAction.stay:
       case null:

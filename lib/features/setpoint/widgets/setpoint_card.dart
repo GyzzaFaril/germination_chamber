@@ -47,6 +47,8 @@ class SetpointCard extends StatelessWidget {
                     fontWeight: FontWeight.w700,
                     color: AppColors.lightTextPrimary,
                   ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
               if (isModified) ...[

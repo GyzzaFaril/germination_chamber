@@ -11,68 +11,91 @@ import '../widgets/light_metric_card.dart';
 import '../widgets/sensor_metric_card.dart';
 import '../widgets/system_banner_card.dart';
 import '../widgets/water_level_card.dart';
+import '../../device_control/services/device_control_controller.dart';
+import '../../devices/models/chamber_slave_data.dart';
+import '../../devices/services/device_controller.dart';
+import '../../devices/widgets/device_selector.dart';
+import '../../notifications/widgets/notification_bell_button.dart';
 
 /// Screen utama Dashboard Germination Chamber sesuai desain Figma
 class DashboardScreen extends StatelessWidget {
-  final DashboardDataModel data;
+  final DashboardDataModel? customData;
 
   const DashboardScreen({
     super.key,
-    this.data = DashboardService.mockData,
+    this.customData,
   });
 
   @override
   Widget build(BuildContext context) {
-    final isDesktop = context.isDesktop;
+    return ListenableBuilder(
+      listenable: Listenable.merge([
+        DeviceController.instance,
+        DeviceControlController.instance,
+      ]),
+      builder: (context, _) {
+        final slave = DeviceController.instance.selectedSlave;
+        final controlState =
+            DeviceControlController.instance.getStateForSlave(slave.slaveKey);
+        final data = customData ??
+            DashboardService.getDataForSlave(slave.slaveKey, controlState);
 
-    return Scaffold(
-      backgroundColor: const Color(0xFFF8FAFC),
-      body: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // 1. Header Bagian Atas
-            _buildHeader(context),
+        final isDesktop = context.isDesktop;
 
-            const Divider(height: 1, thickness: 1, color: AppColors.lightBorder),
+        return Scaffold(
+          backgroundColor: const Color(0xFFF8FAFC),
+          body: SingleChildScrollView(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // 1. Header Bagian Atas
+                _buildHeader(context, slave, data),
 
-            // 2. Konten Utama Dashboard
-            Padding(
-              padding: EdgeInsets.symmetric(
-                horizontal: isDesktop ? 28.0 : 16.0,
-                vertical: isDesktop ? 22.0 : 16.0,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Subheader Row: Deskripsi & System Status Badge
-                  _buildSubHeader(context),
+                const Divider(height: 1, thickness: 1, color: AppColors.lightBorder),
 
-                  const SizedBox(height: 22),
+                // 2. Konten Utama Dashboard
+                Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: isDesktop ? 28.0 : 16.0,
+                    vertical: isDesktop ? 22.0 : 16.0,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Subheader Row: Deskripsi & System Status Badge
+                      _buildSubHeader(context, data),
 
-                  // Baris 4 Sensor Cards
-                  _buildSensorCardsRow(context),
+                      const SizedBox(height: 22),
 
-                  const SizedBox(height: 20),
+                      // Baris 4 Sensor Cards
+                      _buildSensorCardsRow(context, data),
 
-                  // Baris Status Perangkat & Water/Light Cards
-                  _buildMiddleSection(context),
+                      const SizedBox(height: 20),
 
-                  const SizedBox(height: 20),
+                      // Baris Status Perangkat & Water/Light Cards
+                      _buildMiddleSection(context, data),
 
-                  // Banner Hijau di Bagian Bawah
-                  const SystemBannerCard(),
-                ],
-              ),
+                      const SizedBox(height: 20),
+
+                      // Banner Hijau di Bagian Bawah
+                      _buildSystemBanner(data),
+                    ],
+                  ),
+                ),
+              ],
             ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 
   /// Header Dashboard dengan Jam & Tanggal
-  Widget _buildHeader(BuildContext context) {
+  Widget _buildHeader(
+    BuildContext context,
+    ChamberSlaveData slave,
+    DashboardDataModel data,
+  ) {
     final isDesktop = context.isDesktop;
 
     return Container(
@@ -81,68 +104,119 @@ class DashboardScreen extends StatelessWidget {
         horizontal: isDesktop ? 28.0 : 16.0,
         vertical: 18.0,
       ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        crossAxisAlignment: CrossAxisAlignment.center,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Judul & Subtitle Dashboard
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Dashboard',
-                  style: TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.w700,
-                    color: AppColors.lightTextPrimary,
-                    letterSpacing: -0.5,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  'Overview kondisi chamber dan perangkat secara realtime',
-                  style: AppTypography.bodySmall.copyWith(
-                    color: AppColors.lightTextSecondary,
-                    fontSize: 12,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 16),
-
-          // Waktu & Tanggal (Kanan Atas)
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.end,
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Text(
-                data.timeText,
-                style: const TextStyle(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.primary,
-                  letterSpacing: -0.5,
+              // Judul & Subtitle Dashboard
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 10,
+                      runSpacing: 4,
+                      children: [
+                        const Text(
+                          'Dashboard',
+                          style: TextStyle(
+                            fontSize: 24,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.lightTextPrimary,
+                            letterSpacing: -0.5,
+                          ),
+                        ),
+                        Container(
+                          key: const Key('active_device_badge_dashboard'),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFF1F5F9),
+                            borderRadius: BorderRadius.circular(6),
+                            border: Border.all(
+                              color: const Color(0xFFE2E8F0),
+                            ),
+                          ),
+                          child: Text(
+                            slave.displayName,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: AppColors.primary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      'Overview kondisi chamber dan perangkat secara realtime',
+                      style: AppTypography.bodySmall.copyWith(
+                        color: AppColors.lightTextSecondary,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              const SizedBox(height: 2),
-              Text(
-                data.dateText,
-                style: AppTypography.bodySmall.copyWith(
-                  color: AppColors.lightTextSecondary,
-                  fontSize: 11,
-                ),
+              const SizedBox(width: 16),
+
+              // Aksi Kanan: Selector Chamber (Desktop) + Bell Notifikasi + Waktu & Tanggal
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  if (isDesktop) ...[
+                    const DeviceSelector(compact: true),
+                    const SizedBox(width: 14),
+                    const NotificationBellButton(),
+                    const SizedBox(width: 16),
+                  ],
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text(
+                        data.timeText,
+                        style: const TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w700,
+                          color: AppColors.primary,
+                          letterSpacing: -0.5,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        data.dateText,
+                        style: AppTypography.bodySmall.copyWith(
+                          color: AppColors.lightTextSecondary,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
               ),
             ],
           ),
+          if (!isDesktop) ...[
+            const SizedBox(height: 12),
+            const DeviceSelector(compact: true, width: double.infinity),
+          ],
         ],
       ),
     );
   }
 
   /// Sub-Header dengan Status Badge "NORMAL • AUTO"
-  Widget _buildSubHeader(BuildContext context) {
+  Widget _buildSubHeader(BuildContext context, DashboardDataModel data) {
     final isDesktop = context.isDesktop;
+    final isOffline = data.systemState == 'OFFLINE';
 
     final textWidget = Text(
       data.subheaderText,
@@ -157,19 +231,19 @@ class DashboardScreen extends StatelessWidget {
     final badgeWidget = Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
       decoration: BoxDecoration(
-        color: AppColors.systemStatusGreen,
+        color: isOffline ? const Color(0xFF64748B) : AppColors.systemStatusGreen,
         borderRadius: AppRadius.borderSm,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Text(
+          Text(
             'SYSTEM STATUS',
             style: TextStyle(
               fontSize: 10,
               fontWeight: FontWeight.w600,
-              color: Color(0xFF86EFAC),
+              color: isOffline ? const Color(0xFFCBD5E1) : const Color(0xFF86EFAC),
               letterSpacing: 0.5,
             ),
           ),
@@ -210,7 +284,7 @@ class DashboardScreen extends StatelessWidget {
   }
 
   /// 4 Card Sensor di Baris Pertama
-  Widget _buildSensorCardsRow(BuildContext context) {
+  Widget _buildSensorCardsRow(BuildContext context, DashboardDataModel data) {
     final screenWidth = MediaQuery.of(context).size.width;
 
     // Desktop lebar: 4 kolom berjajar
@@ -279,7 +353,7 @@ class DashboardScreen extends StatelessWidget {
   }
 
   /// Bagian Tengah: Status Perangkat (Kiri) & Water Level + Kondisi Cahaya (Kanan)
-  Widget _buildMiddleSection(BuildContext context) {
+  Widget _buildMiddleSection(BuildContext context, DashboardDataModel data) {
     final isDesktop = MediaQuery.of(context).size.width >= 1050;
 
     if (isDesktop) {
@@ -333,6 +407,22 @@ class DashboardScreen extends StatelessWidget {
           subtitle: data.lightConditionSubtitle,
         ),
       ],
+    );
+  }
+
+  /// Banner Hijau / Status di Bagian Bawah
+  Widget _buildSystemBanner(DashboardDataModel data) {
+    if (data.systemState == 'OFFLINE') {
+      return const SystemBannerCard(
+        title: 'Chamber Tidak Terhubung',
+        mode: 'Status: OFFLINE',
+        description: 'Perangkat berada di luar jaringan. Periksa sambungan controller.',
+      );
+    }
+    return SystemBannerCard(
+      title: 'Sistem Berjalan Normal',
+      mode: 'Mode: ${data.systemMode}',
+      description: 'Semua parameter utama berada dalam rentang yang dikonfigurasi.',
     );
   }
 }

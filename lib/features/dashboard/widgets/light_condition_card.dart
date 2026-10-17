@@ -44,20 +44,26 @@ class LightConditionCard extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                '$lux lux',
-                style: const TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.lightTextPrimary,
+              Expanded(
+                child: Text(
+                  status.toLowerCase() == 'offline' ? '-- lux' : '$lux lux',
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.lightTextPrimary,
+                  ),
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
+              const SizedBox(width: 8),
               Text(
                 status,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
-                  color: AppColors.primary,
+                  color: status.toLowerCase() == 'offline'
+                      ? const Color(0xFF64748B)
+                      : AppColors.primary,
                 ),
               ),
             ],

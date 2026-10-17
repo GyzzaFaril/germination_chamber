@@ -77,6 +77,19 @@ class DeviceStatusCard extends StatelessWidget {
                         Expanded(child: _buildActuatorItem(actuators[3])),
                     ],
                   ),
+                  if (actuators.length > 4) ...[
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(child: _buildActuatorItem(actuators[4])),
+                        const SizedBox(width: 14),
+                        if (actuators.length > 5)
+                          Expanded(child: _buildActuatorItem(actuators[5]))
+                        else
+                          const Spacer(),
+                      ],
+                    ),
+                  ],
                 ],
               );
             },
@@ -88,6 +101,7 @@ class DeviceStatusCard extends StatelessWidget {
 
   Widget _buildActuatorItem(ActuatorDevice actuator) {
     return Container(
+      key: Key('dashboard_actuator_${actuator.name.toLowerCase().replaceAll(' ', '_')}'),
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
         color: Colors.white,
@@ -108,6 +122,20 @@ class DeviceStatusCard extends StatelessWidget {
                 Icons.air,
                 size: 24,
                 color: Color(0xFF0284C7),
+              ),
+            ),
+            const SizedBox(width: 12),
+          ] else if (actuator.name.toLowerCase().contains('lamp')) ...[
+            Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: actuator.isActive ? const Color(0xFFFEF3C7) : const Color(0xFFF1F5F9),
+                borderRadius: AppRadius.borderSm,
+              ),
+              child: Icon(
+                Icons.lightbulb_outline,
+                size: 24,
+                color: actuator.isActive ? const Color(0xFFD97706) : const Color(0xFF64748B),
               ),
             ),
             const SizedBox(width: 12),
@@ -163,10 +191,13 @@ class DeviceStatusCard extends StatelessWidget {
             children: [
               Text(
                 actuator.stateText,
-                style: const TextStyle(
+                key: Key('dashboard_actuator_state_${actuator.name.toLowerCase().replaceAll(' ', '_')}'),
+                style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
-                  color: AppColors.primary,
+                  color: actuator.stateText == 'OFF'
+                      ? const Color(0xFF64748B)
+                      : AppColors.primary,
                 ),
               ),
               const SizedBox(height: 2),

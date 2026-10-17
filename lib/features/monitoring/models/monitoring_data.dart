@@ -34,6 +34,47 @@ class SensorReadingRow {
   });
 }
 
+/// Data ringkasan sensor real-time saat ini
+class CurrentSensorMetric {
+  final String label;
+  final String value;
+  final String unit;
+  final String status;
+
+  const CurrentSensorMetric({
+    required this.label,
+    required this.value,
+    required this.unit,
+    required this.status,
+  });
+}
+
+/// Model data lengkap untuk modul Monitoring per slave
+class MonitoringDeviceModel {
+  final String slaveKey;
+  final bool isOnline;
+  final CurrentSensorMetric temperature;
+  final CurrentSensorMetric humidity;
+  final CurrentSensorMetric light;
+  final CurrentSensorMetric waterLevel;
+  final List<SensorReadingRow> latestReadings;
+  final List<TelemetryPoint> Function(String period) getTelemetryPoints;
+
+  const MonitoringDeviceModel({
+    required this.slaveKey,
+    required this.isOnline,
+    required this.temperature,
+    required this.humidity,
+    required this.light,
+    required this.waterLevel,
+    required this.latestReadings,
+    required this.getTelemetryPoints,
+  });
+
+  /// Kompatibilitas alias untuk pemanggil lama
+  String get deviceId => slaveKey;
+}
+
 /// Dataset telemetri lokal / dummy yang realistis untuk monitoring
 class MonitoringData {
   MonitoringData._();

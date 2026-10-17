@@ -1,16 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'app_routes.dart';
+import '../../features/control_setpoint/screens/control_setpoint_screen.dart';
 import '../../features/dashboard/screens/dashboard_screen.dart';
-import '../../features/monitoring/screens/monitoring_screen.dart';
 import '../../features/device_control/screens/device_control_screen.dart';
+import '../../features/monitoring/screens/monitoring_screen.dart';
 import '../../features/notifications/screens/notifications_screen.dart';
 import '../../features/sensor/screens/sensor_screen.dart';
 import '../../features/setpoint/screens/setpoint_screen.dart';
 import '../../features/settings/screens/appearance_screen.dart';
+import '../../features/settings/screens/chambers_settings_screen.dart';
 import '../../features/settings/screens/date_time_screen.dart';
 import '../../features/settings/screens/language_screen.dart';
-import '../../features/settings/screens/sensor_calibration_screen.dart';
 import '../../features/settings/screens/settings_screen.dart';
 import '../../features/settings/screens/system_information_screen.dart';
 import '../../shared/widgets/main_shell.dart';
@@ -46,6 +47,12 @@ class AppRouter {
             ),
           ),
           GoRoute(
+            path: AppRoutes.controlSetpoint,
+            pageBuilder: (context, state) => const NoTransitionPage(
+              child: ControlSetpointScreen(),
+            ),
+          ),
+          GoRoute(
             path: AppRoutes.deviceControl,
             pageBuilder: (context, state) => const NoTransitionPage(
               child: DeviceControlScreen(),
@@ -76,12 +83,6 @@ class AppRouter {
             ),
           ),
           GoRoute(
-            path: AppRoutes.settingsCalibration,
-            pageBuilder: (context, state) => const NoTransitionPage(
-              child: SensorCalibrationScreen(),
-            ),
-          ),
-          GoRoute(
             path: AppRoutes.settingsDateTime,
             pageBuilder: (context, state) => const NoTransitionPage(
               child: DateTimeSettingsScreen(),
@@ -103,6 +104,12 @@ class AppRouter {
             path: AppRoutes.settingsSystemInfo,
             pageBuilder: (context, state) => const NoTransitionPage(
               child: SystemInformationScreen(),
+            ),
+          ),
+          GoRoute(
+            path: AppRoutes.settingsChambers,
+            pageBuilder: (context, state) => const NoTransitionPage(
+              child: ChambersSettingsScreen(),
             ),
           ),
           GoRoute(

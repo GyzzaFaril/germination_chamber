@@ -226,20 +226,33 @@ class TelemetryLineChart extends StatelessWidget {
         ),
         const SizedBox(height: 8),
         // Sumbu X: Label Waktu
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: timeLabels
-              .map(
-                (label) => Text(
-                  label,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    color: AppColors.lightTextMuted,
-                  ),
-                ),
-              )
-              .toList(),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final isNarrow = constraints.maxWidth < 340;
+            List<String> visibleLabels = timeLabels;
+            if (isNarrow && timeLabels.length > 4) {
+              visibleLabels = [
+                timeLabels.first,
+                timeLabels[timeLabels.length ~/ 2],
+                timeLabels.last,
+              ];
+            }
+            return Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: visibleLabels
+                  .map(
+                    (label) => Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: isNarrow ? 10 : 11,
+                        fontWeight: FontWeight.w500,
+                        color: AppColors.lightTextMuted,
+                      ),
+                    ),
+                  )
+                  .toList(),
+            );
+          },
         ),
       ],
     );

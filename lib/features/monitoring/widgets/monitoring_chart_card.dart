@@ -39,38 +39,33 @@ class MonitoringChartCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Header: Judul & Filter Periode
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w700,
-                        color: AppColors.lightTextPrimary,
-                      ),
+          // Header: Judul & Filter Periode Responsif
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final isNarrow = constraints.maxWidth < 340;
+              final titleWidget = Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.lightTextPrimary,
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        color: AppColors.lightTextSecondary,
-                      ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: AppColors.lightTextSecondary,
                     ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 12),
+                  ),
+                ],
+              );
 
-              // Filter Waktu 1H | 6H | 24H | 7D
-              Container(
+              final filterWidget = Container(
                 decoration: BoxDecoration(
                   color: const Color(0xFFF1F5F9), // Slate 100
                   borderRadius: BorderRadius.circular(6),
@@ -117,14 +112,37 @@ class MonitoringChartCard extends StatelessWidget {
                     );
                   }).toList(),
                 ),
-              ),
-            ],
+              );
+
+              if (isNarrow) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    titleWidget,
+                    const SizedBox(height: 10),
+                    filterWidget,
+                  ],
+                );
+              }
+
+              return Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(child: titleWidget),
+                  const SizedBox(width: 12),
+                  filterWidget,
+                ],
+              );
+            },
           ),
 
           const SizedBox(height: 14),
 
-          // Legend Row
-          Row(
+          // Legend Row (Wrap untuk mencegah overflow pada layar sempit)
+          Wrap(
+            spacing: 16,
+            runSpacing: 6,
             children: legends,
           ),
 
