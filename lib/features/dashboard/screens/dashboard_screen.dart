@@ -17,14 +17,118 @@ import '../../devices/services/device_controller.dart';
 import '../../devices/widgets/device_selector.dart';
 import '../../notifications/widgets/notification_bell_button.dart';
 
+import '../../monitoring/services/monitoring_api_service.dart';
+import '../../sensor/services/telemetry_service.dart';
+
 /// Screen utama Dashboard Germination Chamber sesuai desain Figma
-class DashboardScreen extends StatelessWidget {
+class DashboardScreen extends StatefulWidget {
   final DashboardDataModel? customData;
+  final MonitoringApiService? apiService;
 
   const DashboardScreen({
     super.key,
     this.customData,
+    this.apiService,
   });
+
+  @override
+  State<DashboardScreen> createState() => _DashboardScreenState();
+}
+
+class _DashboardScreenState extends State<DashboardScreen> {
+  late final MonitoringApiService _apiService;
+  String? _lastLoadedSlaveKey;
+  String? _dbTimeText;
+  String? _dbDateText;
+
+  @override
+  void initState() {
+    super.initState();
+    _apiService = widget.apiService ?? MonitoringApiService();
+    final currentKey = DeviceController.instance.selectedSlaveKey;
+    _lastLoadedSlaveKey = currentKey;
+    DeviceController.instance.addListener(_handleDeviceChanged);
+    _fetchLatestTelemetry(currentKey);
+  }
+
+  @override
+  void dispose() {
+    DeviceController.instance.removeListener(_handleDeviceChanged);
+    super.dispose();
+  }
+
+  void _handleDeviceChanged() {
+    final currentKey = DeviceController.instance.selectedSlaveKey;
+    if (_lastLoadedSlaveKey != currentKey) {
+      _lastLoadedSlaveKey = currentKey;
+      _fetchLatestTelemetry(currentKey);
+    }
+  }
+
+  Future<void> _fetchLatestTelemetry(String slaveKey) async {
+    final result = await _apiService.fetchLatestTelemetry(slaveKey);
+
+    if (!mounted) return;
+
+    result.when(
+      success: (telemetry) {
+        if (telemetry != null) {
+          final dt = telemetry.recordedAt;
+          final timeStr =
+              '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+          final dateStr = '${dt.day} ${_monthName(dt.month)} ${dt.year}';
+
+          DeviceController.instance.updateSlaveSensorFromLatestTelemetry(
+            slaveKey: telemetry.slaveKey,
+            suhu1: telemetry.suhu1,
+            suhu2: telemetry.suhu2,
+            kelembaban1: telemetry.kelembaban1,
+            kelembaban2: telemetry.kelembaban2,
+            waterLevel: telemetry.waterLevel,
+            cahaya: telemetry.cahayaRawClear,
+          );
+          TelemetryService.useMqttDataSource();
+
+          setState(() {
+            _dbTimeText = timeStr;
+            _dbDateText = dateStr;
+          });
+        } else {
+          setState(() {
+            _dbTimeText = null;
+            _dbDateText = null;
+          });
+        }
+      },
+      failure: (message, statusCode) {
+        setState(() {
+          _dbTimeText = null;
+          _dbDateText = null;
+        });
+      },
+    );
+  }
+
+  static String _monthName(int month) {
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'Mei',
+      'Jun',
+      'Jul',
+      'Agu',
+      'Sep',
+      'Okt',
+      'Nov',
+      'Des'
+    ];
+    if (month >= 1 && month <= 12) {
+      return months[month - 1];
+    }
+    return '';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -37,8 +141,29 @@ class DashboardScreen extends StatelessWidget {
         final slave = DeviceController.instance.selectedSlave;
         final controlState =
             DeviceControlController.instance.getStateForSlave(slave.slaveKey);
-        final data = customData ??
+        final baseData = widget.customData ??
             DashboardService.getDataForSlave(slave.slaveKey, controlState);
+
+        final data = widget.customData ??
+            DashboardDataModel(
+              timeText: _dbTimeText ??
+                  (slave.isOnline ? baseData.timeText : '--:--'),
+              dateText: _dbDateText ??
+                  (slave.isOnline ? baseData.dateText : 'Belum ada data'),
+              systemState: baseData.systemState,
+              systemMode: baseData.systemMode,
+              subheaderText: baseData.subheaderText,
+              sensor1: baseData.sensor1,
+              sensor2: baseData.sensor2,
+              roomAverage: baseData.roomAverage,
+              lightLux: baseData.lightLux,
+              lightStatus: baseData.lightStatus,
+              actuators: baseData.actuators,
+              waterLevelPercent: baseData.waterLevelPercent,
+              waterLevelStatus: baseData.waterLevelStatus,
+              waterLevelSubtitle: baseData.waterLevelSubtitle,
+              lightConditionSubtitle: baseData.lightConditionSubtitle,
+            );
 
         final isDesktop = context.isDesktop;
 
@@ -63,7 +188,7 @@ class DashboardScreen extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       // Subheader Row: Deskripsi & System Status Badge
-                      _buildSubHeader(context, data),
+                      _buildSubHeader(context, data, slave),
 
                       const SizedBox(height: 22),
 
@@ -213,13 +338,55 @@ class DashboardScreen extends StatelessWidget {
     );
   }
 
-  /// Sub-Header dengan Status Badge "NORMAL • AUTO"
-  Widget _buildSubHeader(BuildContext context, DashboardDataModel data) {
+  /// Sub-Header dengan Status Badge "NORMAL • AUTO", "OFFLINE", "UNKNOWN", atau "INACTIVE"
+  Widget _buildSubHeader(
+    BuildContext context,
+    DashboardDataModel data,
+    ChamberSlaveData slave,
+  ) {
     final isDesktop = context.isDesktop;
-    final isOffline = data.systemState == 'OFFLINE';
+    final connStatus = slave.connectionStatus.toLowerCase();
+    final isOnline = slave.isOnline;
+
+    Color badgeBg;
+    Color badgeLabelColor;
+    String badgeStateText;
+
+    final isMockMode =
+        TelemetryService.isMockDataSource || widget.customData != null;
+    if (isMockMode) {
+      if (data.systemState == 'NORMAL') {
+        badgeBg = AppColors.systemStatusGreen;
+        badgeLabelColor = const Color(0xFF86EFAC);
+      } else {
+        badgeBg = const Color(0xFF64748B);
+        badgeLabelColor = const Color(0xFFCBD5E1);
+      }
+      badgeStateText = '${data.systemState} • ${data.systemMode}';
+    } else if (connStatus == 'online') {
+      badgeBg = AppColors.systemStatusGreen;
+      badgeLabelColor = const Color(0xFF86EFAC);
+      badgeStateText = '${data.systemState} • ${data.systemMode}';
+    } else if (connStatus == 'unknown') {
+      badgeBg = const Color(0xFFD97706);
+      badgeLabelColor = const Color(0xFFFDE68A);
+      badgeStateText = 'UNKNOWN • DISCONNECTED';
+    } else if (connStatus == 'inactive') {
+      badgeBg = const Color(0xFF475569);
+      badgeLabelColor = const Color(0xFFCBD5E1);
+      badgeStateText = 'INACTIVE • DISABLED';
+    } else {
+      badgeBg = const Color(0xFF64748B);
+      badgeLabelColor = const Color(0xFFCBD5E1);
+      badgeStateText = 'OFFLINE • DISCONNECTED';
+    }
+
+    final subheader = (!isMockMode && !slave.hasSensorData && !isOnline)
+        ? 'Belum ada data sensor. Perangkat sedang offline atau belum pernah terhubung.'
+        : data.subheaderText;
 
     final textWidget = Text(
-      data.subheaderText,
+      subheader,
       style: const TextStyle(
         fontSize: 15,
         fontWeight: FontWeight.w400,
@@ -231,7 +398,7 @@ class DashboardScreen extends StatelessWidget {
     final badgeWidget = Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
       decoration: BoxDecoration(
-        color: isOffline ? const Color(0xFF64748B) : AppColors.systemStatusGreen,
+        color: badgeBg,
         borderRadius: AppRadius.borderSm,
       ),
       child: Column(
@@ -243,13 +410,13 @@ class DashboardScreen extends StatelessWidget {
             style: TextStyle(
               fontSize: 10,
               fontWeight: FontWeight.w600,
-              color: isOffline ? const Color(0xFFCBD5E1) : const Color(0xFF86EFAC),
+              color: badgeLabelColor,
               letterSpacing: 0.5,
             ),
           ),
           const SizedBox(height: 2),
           Text(
-            '${data.systemState} • ${data.systemMode}',
+            badgeStateText,
             style: const TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.w700,

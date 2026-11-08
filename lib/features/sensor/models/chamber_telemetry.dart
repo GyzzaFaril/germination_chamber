@@ -47,17 +47,22 @@ class ChamberTelemetry {
   String get deviceId => slaveKey;
 
   /// Representasi string suhu untuk UI (contoh: "28.1" atau "--")
-  String get temperatureDisplay => isOffline ? '--' : temperature.toStringAsFixed(1);
+  String get temperatureDisplay =>
+      (temperature == 0.0 && humidity == 0) ? '--' : temperature.toStringAsFixed(1);
 
   /// Representasi string kelembapan untuk UI (contoh: "83" atau "--")
-  String get humidityDisplay => isOffline ? '--' : '$humidity';
+  String get humidityDisplay =>
+      (temperature == 0.0 && humidity == 0) ? '--' : '$humidity';
 
   /// Representasi string cahaya untuk UI monitoring (contoh: "7420" atau "--")
-  String get lightDisplay => isOffline ? '--' : '$lightLux';
+  String get lightDisplay =>
+      (lightLux == 0 && temperature == 0.0) ? '--' : '$lightLux';
 
   /// Representasi string cahaya untuk UI dashboard (contoh: "420" atau "--")
-  String get ambientLightDisplay => isOffline ? '--' : '$ambientLightLux';
+  String get ambientLightDisplay =>
+      (ambientLightLux == 0 && temperature == 0.0) ? '--' : '$ambientLightLux';
 
   /// Representasi string persentase water level untuk UI (contoh: "80 %" atau "-- %")
-  String get waterLevelDisplay => waterLevel.percentageDisplay;
+  String get waterLevelDisplay =>
+      waterLevel.percentage == 0 && temperature == 0.0 ? '-- %' : waterLevel.percentageDisplay;
 }

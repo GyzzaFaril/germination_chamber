@@ -13,24 +13,35 @@ import '../widgets/ventilation_defaults_card.dart';
 import '../../devices/services/device_controller.dart';
 import '../../devices/widgets/device_selector.dart';
 import '../../notifications/widgets/notification_bell_button.dart';
+import '../services/setpoint_api_service.dart';
 
-/// Screen utama modul Setpoint dengan dukungan Unsaved Changes Protection
+/// Screen utama modul Setpoint dengan dukungan Unsaved Changes Protection dan REST API
 class SetpointScreen extends StatefulWidget {
-  const SetpointScreen({super.key});
+  final SetpointApiService? apiService;
+
+  const SetpointScreen({super.key, this.apiService});
 
   @override
   State<SetpointScreen> createState() => _SetpointScreenState();
 }
 
 class _SetpointScreenState extends State<SetpointScreen> {
+  late final SetpointApiService _apiService;
+
   // Saved State & Draft State
   late SetpointData _savedState;
   late SetpointData _draftState;
+
+  // Status loading dan error untuk integrasi API
+  bool _isLoading = false;
+  bool _isSaving = false;
+  String? _errorMessage;
 
   // Saved defaults untuk kartu informasi mode AUTO
   late int _savedIntakeDefault;
   late int _savedExhaustDefault;
   late int _savedBlowerDelaySeconds;
+
 
   // Mengecek apakah terdapat perbedaan antara draft state dengan saved state
   bool get hasUnsavedChanges => _draftState != _savedState;
@@ -122,8 +133,11 @@ class _SetpointScreenState extends State<SetpointScreen> {
   @override
   void initState() {
     super.initState();
-    _savedState = SetpointProtection.savedData;
-    _draftState = SetpointProtection.savedData;
+    _apiService = widget.apiService ?? SetpointProtection.apiService;
+
+    final currentKey = DeviceController.instance.selectedSlaveKey;
+    _savedState = SetpointProtection.getCacheForSlave(currentKey);
+    _draftState = _savedState;
 
     _savedIntakeDefault = _savedState.intakeFanSpeed;
     _savedExhaustDefault = _savedState.exhaustFanSpeed;
@@ -140,38 +154,82 @@ class _SetpointScreenState extends State<SetpointScreen> {
 
     // Sinkronisasi saat device aktif berubah
     DeviceController.instance.addListener(_handleDeviceChanged);
+
+    // Ambil data terbaru dari backend NestJS saat layar dimuat
+    _fetchServerSetpoints(currentKey);
+  }
+
+  /// Mengambil setpoint dari REST API backend
+  Future<void> _fetchServerSetpoints(String slaveKey) async {
+    if (!mounted) return;
+    setState(() {
+      _isLoading = true;
+      _errorMessage = null;
+    });
+
+    final result = await _apiService.fetchSetpoints(slaveKey);
+
+    if (!mounted) return;
+
+    result.when(
+      success: (data) {
+        setState(() {
+          _isLoading = false;
+          _errorMessage = null;
+          _savedState = data;
+          _draftState = data;
+          SetpointProtection.updateCacheForSlave(slaveKey, data);
+          _savedIntakeDefault = data.intakeFanSpeed;
+          _savedExhaustDefault = data.exhaustFanSpeed;
+          _savedBlowerDelaySeconds = data.blowerDelay;
+          _updateControllersFromState(_draftState);
+        });
+      },
+      failure: (message, statusCode) {
+        setState(() {
+          _isLoading = false;
+          _errorMessage = message;
+        });
+      },
+    );
   }
 
   void _handleDeviceChanged() {
     if (!mounted) return;
+    final newKey = DeviceController.instance.selectedSlaveKey;
     setState(() {
-      _savedState = SetpointProtection.savedData;
-      _draftState = SetpointProtection.savedData;
+      _savedState = SetpointProtection.getCacheForSlave(newKey);
+      _draftState = _savedState;
       _savedIntakeDefault = _savedState.intakeFanSpeed;
       _savedExhaustDefault = _savedState.exhaustFanSpeed;
       _savedBlowerDelaySeconds = _savedState.blowerDelay;
-
-      _tempSetpointController.text =
-          _draftState.tempSetpoint.toStringAsFixed(1);
-      _tempUpperController.text = _draftState.tempUpper.toStringAsFixed(1);
-      _tempLowerController.text = _draftState.tempLower.toStringAsFixed(1);
-
-      _humiditySetpointController.text =
-          _draftState.humiditySetpoint.toString();
-      _humidityUpperController.text = _draftState.humidityUpper.toString();
-      _humidityLowerController.text = _draftState.humidityLower.toString();
-
-      _lightSetpointController.text = _draftState.lightSetpoint.toString();
-      _lightUpperController.text = _draftState.lightUpper.toString();
-      _lightLowerController.text = _draftState.lightLower.toString();
-
-      _intakeController.text = _draftState.intakeFanSpeed.toString();
-      _exhaustController.text = _draftState.exhaustFanSpeed.toString();
-
-      _delayBlowerController.text = _draftState.blowerDelay.toString();
-      _mistOffController.text = _draftState.mistOff.toString();
+      _updateControllersFromState(_draftState);
     });
+
+    // Ambil data untuk chamber baru dari server
+    _fetchServerSetpoints(newKey);
   }
+
+  void _updateControllersFromState(SetpointData state) {
+    _tempSetpointController.text = state.tempSetpoint.toStringAsFixed(1);
+    _tempUpperController.text = state.tempUpper.toStringAsFixed(1);
+    _tempLowerController.text = state.tempLower.toStringAsFixed(1);
+
+    _humiditySetpointController.text = state.humiditySetpoint.toString();
+    _humidityUpperController.text = state.humidityUpper.toString();
+    _humidityLowerController.text = state.humidityLower.toString();
+
+    _lightSetpointController.text = state.lightSetpoint.toString();
+    _lightUpperController.text = state.lightUpper.toString();
+    _lightLowerController.text = state.lightLower.toString();
+
+    _intakeController.text = state.intakeFanSpeed.toString();
+    _exhaustController.text = state.exhaustFanSpeed.toString();
+
+    _delayBlowerController.text = state.blowerDelay.toString();
+    _mistOffController.text = state.mistOff.toString();
+  }
+
 
   void _initControllersAndFocus() {
     _tempSetpointController =
@@ -875,28 +933,77 @@ class _SetpointScreenState extends State<SetpointScreen> {
   // --- Save Changes Handlers ---
   void _saveChangesSilently() {
     _savedState = _draftState;
-    SetpointProtection.savedData = _savedState;
+    final currentKey = DeviceController.instance.selectedSlaveKey;
+    SetpointProtection.updateCacheForSlave(currentKey, _savedState);
     _savedIntakeDefault = _savedState.intakeFanSpeed;
     _savedExhaustDefault = _savedState.exhaustFanSpeed;
     _savedBlowerDelaySeconds = _savedState.blowerDelay;
   }
 
-  void _saveChanges() {
+  Future<void> _saveChanges() async {
     FocusScope.of(context).unfocus();
 
+    final currentKey = DeviceController.instance.selectedSlaveKey;
+    final diff = _draftState.diff(_savedState);
+
+    if (diff.isEmpty) {
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Tidak ada perubahan setpoint untuk disimpan'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+
     setState(() {
-      _saveChangesSilently();
+      _isSaving = true;
     });
 
-    ScaffoldMessenger.of(context).clearSnackBars();
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Setpoint changes applied successfully'),
-        backgroundColor: AppColors.primary,
-        duration: Duration(seconds: 2),
-      ),
+    final result = await _apiService.updateSetpoints(currentKey, diff);
+
+    if (!mounted) return;
+
+    setState(() {
+      _isSaving = false;
+    });
+
+    result.when(
+      success: (serverData) {
+        setState(() {
+          _savedState = serverData;
+          _draftState = serverData;
+          SetpointProtection.updateCacheForSlave(currentKey, serverData);
+          _savedIntakeDefault = serverData.intakeFanSpeed;
+          _savedExhaustDefault = serverData.exhaustFanSpeed;
+          _savedBlowerDelaySeconds = serverData.blowerDelay;
+          _updateControllersFromState(serverData);
+        });
+
+        ScaffoldMessenger.of(context).clearSnackBars();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Setpoint changes applied successfully'),
+            backgroundColor: AppColors.primary,
+            duration: Duration(seconds: 2),
+          ),
+        );
+      },
+      failure: (message, statusCode) {
+        // Tampilkan pesan error dan jangan perbarui _savedState
+        ScaffoldMessenger.of(context).clearSnackBars();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Gagal menyimpan setpoint: $message'),
+            backgroundColor: AppColors.error,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      },
     );
   }
+
 
   @override
   Widget build(BuildContext context) {
@@ -920,13 +1027,58 @@ class _SetpointScreenState extends State<SetpointScreen> {
               // 1. Header Bagian Atas
               _buildHeader(context),
 
+              if (_isLoading || _isSaving)
+                const LinearProgressIndicator(
+                  minHeight: 2.5,
+                  backgroundColor: Color(0xFFE2E8F0),
+                  valueColor: AlwaysStoppedAnimation<Color>(AppColors.primary),
+                ),
+
               const Divider(
                 height: 1,
                 thickness: 1,
                 color: AppColors.lightBorder,
               ),
 
+              if (_errorMessage != null)
+                Container(
+                  width: double.infinity,
+                  color: const Color(0xFFFEF2F2),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: isDesktop ? 28.0 : 16.0,
+                    vertical: 10.0,
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.error_outline, color: AppColors.error, size: 20),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          _errorMessage!,
+                          style: const TextStyle(
+                            color: AppColors.error,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      TextButton.icon(
+                        onPressed: () => _fetchServerSetpoints(
+                          DeviceController.instance.selectedSlaveKey,
+                        ),
+                        icon: const Icon(Icons.refresh, size: 16),
+                        label: const Text('Coba Lagi', style: TextStyle(fontSize: 12)),
+                        style: TextButton.styleFrom(
+                          foregroundColor: AppColors.error,
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
               // 2. Konten Utama Setpoint
+
               Padding(
                 padding: EdgeInsets.symmetric(
                   horizontal: isDesktop ? 28.0 : 16.0,
@@ -935,6 +1087,7 @@ class _SetpointScreenState extends State<SetpointScreen> {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+
                     LayoutBuilder(
                       builder: (context, constraints) {
                         if (constraints.maxWidth >= 1050) {

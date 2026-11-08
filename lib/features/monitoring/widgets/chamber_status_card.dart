@@ -141,9 +141,11 @@ class ChamberStatusCard extends StatelessWidget {
                       Icon(
                         Icons.circle,
                         size: 7,
-                        color: system.toLowerCase() == 'offline'
-                            ? const Color(0xFF64748B)
-                            : AppColors.primary,
+                        color: system.toLowerCase() == 'online'
+                            ? AppColors.primary
+                            : (system.toLowerCase() == 'unknown'
+                                ? const Color(0xFFF59E0B)
+                                : const Color(0xFF64748B)),
                       ),
                       const SizedBox(width: 5),
                       Text(
@@ -152,9 +154,11 @@ class ChamberStatusCard extends StatelessWidget {
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
-                          color: system.toLowerCase() == 'offline'
-                              ? const Color(0xFF64748B)
-                              : AppColors.primary,
+                          color: system.toLowerCase() == 'online'
+                              ? AppColors.primary
+                              : (system.toLowerCase() == 'unknown'
+                                  ? const Color(0xFFD97706)
+                                  : const Color(0xFF64748B)),
                         ),
                       ),
                     ],

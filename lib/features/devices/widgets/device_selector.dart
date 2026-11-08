@@ -53,9 +53,7 @@ class DeviceSelector extends StatelessWidget {
                         margin: const EdgeInsets.only(right: 8),
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: selectedSlave.isOnline
-                              ? AppColors.success
-                              : const Color(0xFF94A3B8),
+                          color: _statusColor(selectedSlave.connectionStatus),
                         ),
                       ),
                       Flexible(
@@ -155,9 +153,8 @@ class DeviceSelector extends StatelessWidget {
                                     margin: const EdgeInsets.only(right: 5),
                                     decoration: BoxDecoration(
                                       shape: BoxShape.circle,
-                                      color: selectedSlave.isOnline
-                                          ? AppColors.success
-                                          : const Color(0xFF94A3B8),
+                                      color:
+                                          _statusColor(selectedSlave.connectionStatus),
                                     ),
                                   ),
                                 ),
@@ -165,9 +162,8 @@ class DeviceSelector extends StatelessWidget {
                                   text: selectedSlave.statusLabel,
                                   style: TextStyle(
                                     fontWeight: FontWeight.w600,
-                                    color: selectedSlave.isOnline
-                                        ? AppColors.success
-                                        : const Color(0xFF64748B),
+                                    color:
+                                        _statusTextColor(selectedSlave.connectionStatus),
                                   ),
                                 ),
                               ],
@@ -325,18 +321,14 @@ class DeviceSelector extends StatelessWidget {
                                           ),
                                         ],
                                       ),
-                                    ),
-
-                                    // Status Badge
+                                    ),                                     // Status Badge
                                     Container(
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 8,
                                         vertical: 3,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: slave.isOnline
-                                            ? const Color(0xFFDCFCE7)
-                                            : const Color(0xFFF1F5F9),
+                                        color: _statusBadgeBg(slave.connectionStatus),
                                         borderRadius: BorderRadius.circular(12),
                                       ),
                                       child: Row(
@@ -347,9 +339,7 @@ class DeviceSelector extends StatelessWidget {
                                             height: 6,
                                             decoration: BoxDecoration(
                                               shape: BoxShape.circle,
-                                              color: slave.isOnline
-                                                  ? AppColors.success
-                                                  : const Color(0xFF94A3B8),
+                                              color: _statusColor(slave.connectionStatus),
                                             ),
                                           ),
                                           const SizedBox(width: 4),
@@ -358,9 +348,7 @@ class DeviceSelector extends StatelessWidget {
                                             style: TextStyle(
                                               fontSize: 11,
                                               fontWeight: FontWeight.w600,
-                                              color: slave.isOnline
-                                                  ? const Color(0xFF166534)
-                                                  : const Color(0xFF64748B),
+                                              color: _statusBadgeText(slave.connectionStatus),
                                             ),
                                           ),
                                         ],
@@ -428,5 +416,57 @@ class DeviceSelector extends StatelessWidget {
         );
       },
     );
+  }
+
+  static Color _statusColor(String status) {
+    switch (status.toLowerCase()) {
+      case 'online':
+        return AppColors.success;
+      case 'unknown':
+        return const Color(0xFFF59E0B);
+      case 'offline':
+      case 'inactive':
+      default:
+        return const Color(0xFF94A3B8);
+    }
+  }
+
+  static Color _statusTextColor(String status) {
+    switch (status.toLowerCase()) {
+      case 'online':
+        return AppColors.success;
+      case 'unknown':
+        return const Color(0xFFD97706);
+      case 'offline':
+      case 'inactive':
+      default:
+        return const Color(0xFF64748B);
+    }
+  }
+
+  static Color _statusBadgeBg(String status) {
+    switch (status.toLowerCase()) {
+      case 'online':
+        return const Color(0xFFDCFCE7);
+      case 'unknown':
+        return const Color(0xFFFEF3C7);
+      case 'offline':
+      case 'inactive':
+      default:
+        return const Color(0xFFF1F5F9);
+    }
+  }
+
+  static Color _statusBadgeText(String status) {
+    switch (status.toLowerCase()) {
+      case 'online':
+        return const Color(0xFF166534);
+      case 'unknown':
+        return const Color(0xFF92400E);
+      case 'offline':
+      case 'inactive':
+      default:
+        return const Color(0xFF64748B);
+    }
   }
 }

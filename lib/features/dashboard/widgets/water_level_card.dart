@@ -56,7 +56,10 @@ class WaterLevelCard extends StatelessWidget {
                 ),
               ),
               Text(
-                status.toLowerCase() == 'offline' ? '-- %' : '$percentage %',
+                (status.toLowerCase() == 'belum ada data sensor' ||
+                        (status.toLowerCase() == 'offline' && percentage == 0))
+                    ? '-- %'
+                    : '$percentage %',
                 key: const Key('dashboard_water_level_percentage'),
                 style: const TextStyle(
                   fontSize: 14,

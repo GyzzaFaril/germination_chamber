@@ -47,6 +47,7 @@ app.*.map.json
 # Environment variables, credentials, and secrets
 *.env
 *.env.*
+!*.env.example
 *.keystore
 *.jks
 *.p8
@@ -54,3 +55,5 @@ app.*.map.json
 *.key
 *.mobileprovision
 key.properties
+wifi_credentials.h
+

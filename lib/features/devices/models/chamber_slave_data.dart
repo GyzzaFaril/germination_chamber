@@ -1,3 +1,5 @@
+import 'chamber_item.dart';
+
 /// Data spektral cahaya untuk satu slave chamber
 class SlaveLightData {
   final int clear;
@@ -228,6 +230,10 @@ class ChamberSlaveData {
   final SlaveSensorData sensor;
   final SlaveActuatorData actuator;
   final bool isOnline;
+  final String connectionStatus;
+  final DateTime? lastSeenAt;
+
+  final bool hasSensorData;
 
   const ChamberSlaveData({
     required this.slaveKey,
@@ -235,7 +241,11 @@ class ChamberSlaveData {
     required this.sensor,
     required this.actuator,
     this.isOnline = true,
-  });
+    String? connectionStatus,
+    this.lastSeenAt,
+    this.hasSensorData = false,
+  }) : connectionStatus =
+            connectionStatus ?? (isOnline ? 'online' : 'offline');
 
   // Getter bantuan untuk kompatibilitas tampilan UI
   String get id => slaveKey;
@@ -249,20 +259,41 @@ class ChamberSlaveData {
   String get chamberName => displayName;
   double get temperature => sensor.suhuAverage;
   int get humidity => sensor.kelembabanAverage.round();
-  String get statusLabel => isOnline ? 'Online' : 'Offline';
+  String get statusLabel => connectionStatusLabel;
+
+  String get connectionStatusLabel {
+    switch (connectionStatus.toLowerCase()) {
+      case 'online':
+        return 'Online';
+      case 'offline':
+        return 'Offline';
+      case 'inactive':
+        return 'Inactive';
+      case 'unknown':
+      default:
+        return 'Unknown';
+    }
+  }
 
   ChamberSlaveData copyWith({
     String? displayName,
     SlaveSensorData? sensor,
     SlaveActuatorData? actuator,
     bool? isOnline,
+    String? connectionStatus,
+    DateTime? lastSeenAt,
+    bool? hasSensorData,
   }) {
+    final effectiveStatus = connectionStatus ?? this.connectionStatus;
     return ChamberSlaveData(
       slaveKey: slaveKey,
       displayName: displayName ?? this.displayName,
       sensor: sensor ?? this.sensor,
       actuator: actuator ?? this.actuator,
-      isOnline: isOnline ?? this.isOnline,
+      isOnline: isOnline ?? (effectiveStatus.toLowerCase() == 'online'),
+      connectionStatus: effectiveStatus,
+      lastSeenAt: lastSeenAt ?? this.lastSeenAt,
+      hasSensorData: hasSensorData ?? this.hasSensorData,
     );
   }
 
@@ -277,7 +308,11 @@ class ChamberSlaveData {
     Map<String, dynamic> json, {
     String? displayName,
     bool isOnline = true,
+    String? connectionStatus,
+    DateTime? lastSeenAt,
+    bool hasSensorData = false,
   }) {
+    final status = connectionStatus ?? (isOnline ? 'online' : 'offline');
     return ChamberSlaveData(
       slaveKey: key,
       displayName: displayName ?? defaultDisplayName(key),
@@ -287,9 +322,39 @@ class ChamberSlaveData {
       actuator: SlaveActuatorData.fromJson(
         ((json['aktuator'] ?? json['actuator']) as Map<String, dynamic>?) ?? {},
       ),
-      isOnline: isOnline,
+      isOnline: status.toLowerCase() == 'online',
+      connectionStatus: status,
+      lastSeenAt: lastSeenAt,
+      hasSensorData: hasSensorData,
     );
   }
+
+  factory ChamberSlaveData.fromChamberItem(ChamberItem chamber) {
+    return ChamberSlaveData(
+      slaveKey: chamber.slaveKey,
+      displayName: chamber.displayName,
+      sensor: const SlaveSensorData(
+        suhu1: 0.0,
+        suhu2: 0.0,
+        kelembaban1: 0.0,
+        kelembaban2: 0.0,
+        waterLevel: 0,
+        cahaya: 0,
+      ),
+      actuator: const SlaveActuatorData(
+        mistMaker: false,
+        blower: false,
+        intakeFan: 0,
+        exhaustFan: 0,
+        lampu: false,
+      ),
+      isOnline: chamber.connectionStatus == ChamberConnectionStatus.online,
+      connectionStatus: chamber.connectionStatus.name,
+      lastSeenAt: chamber.lastSeenAt,
+      hasSensorData: false,
+    );
+  }
+
 
   static String defaultDisplayName(String key) {
     final match = RegExp(r'^slave(\d+)$').firstMatch(key);

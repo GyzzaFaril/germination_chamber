@@ -27,14 +27,59 @@ import 'package:germination_chamber/features/sensor/datasources/telemetry_data_s
 import 'package:germination_chamber/features/sensor/datasources/mock_telemetry_data_source.dart';
 import 'package:germination_chamber/features/sensor/repositories/telemetry_repository.dart';
 import 'package:germination_chamber/features/sensor/repositories/telemetry_repository_impl.dart';
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:germination_chamber/features/sensor/models/water_level_telemetry.dart';
 import 'package:germination_chamber/features/sensor/models/chamber_telemetry.dart';
+import 'package:germination_chamber/features/setpoint/services/setpoint_api_service.dart';
 
 void main() {
   setUp(() {
     DeviceController.instance.resetToDefault();
     DeviceControlController.instance.resetToDefault();
+    SetpointProtection.resetToDefault();
     TelemetryService.resetToDefault();
+
+    final mockClient = MockClient((request) async {
+      final segments = request.url.pathSegments;
+      final slaveKey = segments.length >= 3 ? segments[2] : 'slave1';
+      final cached = SetpointProtection.getCacheForSlave(slaveKey);
+
+      if (request.method == 'GET') {
+        return http.Response(
+          jsonEncode(cached.toJson()),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      } else if (request.method == 'PATCH') {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        final updated = cached.copyWith(
+          tempSetpoint: (body['tempSetpoint'] as num?)?.toDouble(),
+          tempLower: (body['tempLower'] as num?)?.toDouble(),
+          tempUpper: (body['tempUpper'] as num?)?.toDouble(),
+          humiditySetpoint: (body['humiditySetpoint'] as num?)?.toInt(),
+          humidityLower: (body['humidityLower'] as num?)?.toInt(),
+          humidityUpper: (body['humidityUpper'] as num?)?.toInt(),
+          lightSetpoint: (body['lightSetpoint'] as num?)?.toInt(),
+          lightLower: (body['lightLower'] as num?)?.toInt(),
+          lightUpper: (body['lightUpper'] as num?)?.toInt(),
+          intakeFanSpeed: (body['intakeFanSpeed'] as num?)?.toInt(),
+          exhaustFanSpeed: (body['exhaustFanSpeed'] as num?)?.toInt(),
+          blowerDelay: (body['blowerDelay'] as num?)?.toInt(),
+          mistOff: (body['mistOff'] as num?)?.toInt(),
+        );
+        SetpointProtection.updateCacheForSlave(slaveKey, updated);
+        return http.Response(
+          jsonEncode(updated.toJson()),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }
+      return http.Response('{}', 200, headers: {'content-type': 'application/json'});
+    });
+    SetpointProtection.apiService = SetpointApiService(client: mockClient);
+
     AppRouter.router.go(AppRoutes.dashboard);
   });
 
@@ -4059,9 +4104,10 @@ void main() {
       expect(ctrl.getSlave('slave1')?.displayName, equals('Chamber 1'));
       expect(ctrl.getSlave('slave2')?.displayName, equals('Chamber 2'));
       expect(ctrl.getSlave('slave3')?.displayName, equals('Chamber 3'));
-      expect(ctrl.getSlave('slave1')?.isOnline, isTrue);
-      expect(ctrl.getSlave('slave2')?.isOnline, isTrue);
+      expect(ctrl.getSlave('slave1')?.isOnline, isFalse);
+      expect(ctrl.getSlave('slave2')?.isOnline, isFalse);
       expect(ctrl.getSlave('slave3')?.isOnline, isFalse);
+      expect(ctrl.getSlave('slave1')?.connectionStatus, equals('unknown'));
     });
 
     test('TEST 2: memilih slave1', () {

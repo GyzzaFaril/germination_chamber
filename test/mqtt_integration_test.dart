@@ -219,8 +219,8 @@ void main() {
     });
 
     test('TEST 10: Realtime state berubah setelah payload baru diterima', () {
-      // 1. Sebelum payload MQTT, slave1 memiliki data awal (misal water level 80)
-      expect(DeviceController.instance.selectedSlave.sensor.waterLevel, 80);
+      // 1. Sebelum payload MQTT, slave1 belum menerima data MQTT (water level default 0)
+      expect(DeviceController.instance.selectedSlave.sensor.waterLevel, 0);
 
       // 2. Kirim payload MQTT
       MqttService.instance.handleIncomingPayload(sampleJson);

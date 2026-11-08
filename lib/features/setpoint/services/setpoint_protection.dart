@@ -2,12 +2,15 @@ import 'package:flutter/material.dart';
 import '../models/setpoint_data.dart';
 import '../widgets/unsaved_changes_dialog.dart';
 import '../../devices/services/device_controller.dart';
+import 'setpoint_api_service.dart';
 
-/// Service singleton / registry untuk Navigation Guard dan manajemen proteksi perubahan yang belum disimpan
+/// Service singleton / registry untuk Navigation Guard dan manajemen cache/persistensi Setpoint
 class SetpointProtection {
   SetpointProtection._();
 
-  // Saved data persisten per slaveKey
+  static SetpointApiService apiService = SetpointApiService();
+
+  // Saved data persisten per slaveKey (cache memori tersinkron dengan database MySQL)
   static final Map<String, SetpointData> _slaveSavedData = {
     'slave1': SetpointData.initial(),
     'slave2': SetpointData.initial().copyWith(tempSetpoint: 27.0),
@@ -23,6 +26,16 @@ class SetpointProtection {
   static set savedData(SetpointData data) {
     final key = DeviceController.instance.selectedSlaveKey;
     _slaveSavedData[key] = data;
+  }
+
+  /// Memperbarui cache data tersimpan untuk slaveKey tertentu
+  static void updateCacheForSlave(String slaveKey, SetpointData data) {
+    _slaveSavedData[slaveKey] = data;
+  }
+
+  /// Mengambil cache data tersimpan untuk slaveKey tertentu
+  static SetpointData getCacheForSlave(String slaveKey) {
+    return _slaveSavedData[slaveKey] ?? SetpointData.initial();
   }
 
   /// Reset semua setpoint slave ke default
@@ -95,3 +108,4 @@ class SetpointProtection {
     }
   }
 }
+

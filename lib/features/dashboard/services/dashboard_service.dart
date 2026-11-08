@@ -29,6 +29,91 @@ class DashboardService {
                 ? 'slave3'
                 : slaveKey;
 
+    final isMock = TelemetryService.isMockDataSource;
+    if (!isMock) {
+      final slave = DeviceController.instance.getSlave(effectiveKey);
+      final isOnline = slave?.isOnline ?? false;
+      final connStatus = slave?.connectionStatus.toLowerCase() ?? 'unknown';
+      final hasData = slave?.hasSensorData ?? false;
+
+      String systemState;
+      if (connStatus == 'online') {
+        systemState = 'NORMAL';
+      } else if (connStatus == 'unknown') {
+        systemState = 'UNKNOWN';
+      } else if (connStatus == 'inactive') {
+        systemState = 'INACTIVE';
+      } else {
+        systemState = 'OFFLINE';
+      }
+
+      final systemMode = isOnline
+          ? (state.operatingMode == DeviceMode.auto ? 'AUTO' : 'MANUAL')
+          : 'DISCONNECTED';
+
+      String subheaderText;
+      if (connStatus == 'online') {
+        subheaderText =
+            'Sistem memantau kondisi ruang dan menjaga parameter secara otomatis.';
+      } else if (connStatus == 'unknown') {
+        subheaderText =
+            'Perangkat belum terhubung atau belum mengirim telemetri.';
+      } else if (connStatus == 'inactive') {
+        subheaderText = 'Chamber dinonaktifkan di sistem.';
+      } else {
+        subheaderText =
+            'Perangkat offline (tidak ada telemetri dalam 15 detik terakhir).';
+      }
+
+      final sensorStatus = isOnline && hasData
+          ? 'Sensor aktif'
+          : (!hasData ? 'Belum ada data sensor' : 'Offline');
+
+      return DashboardDataModel(
+        timeText: '--:--',
+        dateText: 'Belum ada data',
+        systemState: systemState,
+        systemMode: systemMode,
+        subheaderText: subheaderText,
+        sensor1: SensorMetric(
+          title: 'Sensor 1',
+          tag: 'Atas',
+          temperature: hasData ? telemetry.sensor1Temperature : 0.0,
+          humidity: hasData ? telemetry.sensor1Humidity : 0,
+          statusLabel: sensorStatus,
+        ),
+        sensor2: SensorMetric(
+          title: 'Sensor 2',
+          tag: 'Bawah',
+          temperature: hasData ? telemetry.sensor2Temperature : 0.0,
+          humidity: hasData ? telemetry.sensor2Humidity : 0,
+          statusLabel: hasData ? null : 'Belum ada data sensor',
+        ),
+        roomAverage: SensorMetric(
+          title: 'Rata-rata Ruang',
+          tag: 'Gabungan Sensor',
+          temperature: hasData ? telemetry.temperature : 0.0,
+          humidity: hasData ? telemetry.humidity : 0,
+          statusLabel: hasData ? 'Kondisi ruang' : 'Belum ada data sensor',
+        ),
+        lightLux: hasData ? telemetry.ambientLightLux : 0,
+        lightStatus: isOnline && hasData
+            ? 'Normal'
+            : (hasData ? 'Offline' : 'Belum ada data sensor'),
+        actuators: buildActuatorsFromControlState(state),
+        waterLevelPercent: hasData ? telemetry.waterLevel.percentage : 0,
+        waterLevelStatus: isOnline && hasData
+            ? telemetry.waterLevel.status
+            : (hasData ? 'Offline' : 'Belum ada data sensor'),
+        waterLevelSubtitle: hasData
+            ? telemetry.waterLevel.description
+            : 'Belum ada data sensor',
+        lightConditionSubtitle: hasData
+            ? (isOnline ? 'Sensor cahaya aktif' : 'Sensor offline')
+            : 'Belum ada data sensor',
+      );
+    }
+
     switch (effectiveKey) {
       case 'slave2':
         return DashboardDataModel(

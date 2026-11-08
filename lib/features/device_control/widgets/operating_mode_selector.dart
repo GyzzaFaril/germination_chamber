@@ -7,6 +7,8 @@ import '../../../core/theme/app_radius.dart';
 class OperatingModeSelector extends StatelessWidget {
   final bool isAllAuto;
   final bool isAllManual;
+  final String? modeSyncStatus;
+  final String? modeSyncError;
   final VoidCallback onSetAllAuto;
   final VoidCallback onSetAllManual;
 
@@ -14,6 +16,8 @@ class OperatingModeSelector extends StatelessWidget {
     super.key,
     required this.isAllAuto,
     required this.isAllManual,
+    this.modeSyncStatus,
+    this.modeSyncError,
     required this.onSetAllAuto,
     required this.onSetAllManual,
   });
@@ -32,13 +36,22 @@ class OperatingModeSelector extends StatelessWidget {
         builder: (context, constraints) {
           final isNarrow = constraints.maxWidth < 750;
 
-          final labelWidget = const Text(
-            'Operating mode',
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
-              color: AppColors.lightTextPrimary,
-            ),
+          final labelWidget = Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text(
+                'Operating mode',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: AppColors.lightTextPrimary,
+                ),
+              ),
+              if (modeSyncStatus != null) ...[
+                const SizedBox(width: 8),
+                _buildSyncBadge(),
+              ],
+            ],
           );
 
           final buttonsWidget = Row(
@@ -68,6 +81,14 @@ class OperatingModeSelector extends StatelessWidget {
           } else {
             description =
                 'Mixed mode: some actuators are in manual control while others follow automatic rules.';
+          }
+
+          if (modeSyncError != null &&
+              modeSyncError!.isNotEmpty &&
+              (modeSyncStatus == 'REJECTED' ||
+                  modeSyncStatus == 'TIMEOUT' ||
+                  modeSyncStatus == 'FAILED')) {
+            description += ' • Catatan sinkronisasi: $modeSyncError';
           }
 
           final descriptionWidget = Text(
@@ -108,6 +129,77 @@ class OperatingModeSelector extends StatelessWidget {
             ],
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildSyncBadge() {
+    if (modeSyncStatus == null) return const SizedBox.shrink();
+
+    Color bgColor;
+    Color textColor;
+    String label;
+    IconData icon;
+
+    switch (modeSyncStatus) {
+      case 'IN_SYNC':
+        bgColor = const Color(0xFFDCFCE7);
+        textColor = const Color(0xFF15803D);
+        label = 'IN SYNC (ESP32)';
+        icon = Icons.check_circle_outline_rounded;
+        break;
+      case 'PENDING':
+        bgColor = const Color(0xFFDBEAFE);
+        textColor = const Color(0xFF1D4ED8);
+        label = 'SYNCING...';
+        icon = Icons.sync_rounded;
+        break;
+      case 'REJECTED':
+        bgColor = const Color(0xFFFEE2E2);
+        textColor = const Color(0xFFB91C1C);
+        label = 'REJECTED';
+        icon = Icons.cancel_outlined;
+        break;
+      case 'TIMEOUT':
+        bgColor = const Color(0xFFFEF3C7);
+        textColor = const Color(0xFFB45309);
+        label = 'TIMEOUT';
+        icon = Icons.schedule_rounded;
+        break;
+      case 'FAILED':
+        bgColor = const Color(0xFFFEE2E2);
+        textColor = const Color(0xFFB91C1C);
+        label = 'FAILED';
+        icon = Icons.error_outline_rounded;
+        break;
+      default:
+        bgColor = const Color(0xFFF1F5F9);
+        textColor = const Color(0xFF64748B);
+        label = 'UNCONFIRMED';
+        icon = Icons.info_outline_rounded;
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 12, color: textColor),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+              color: textColor,
+              letterSpacing: 0.3,
+            ),
+          ),
+        ],
       ),
     );
   }

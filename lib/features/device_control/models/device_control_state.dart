@@ -18,6 +18,31 @@ class DeviceControlState {
   final bool lampu5On;
   final bool? _lampOn;
 
+  // Status integrasi API / Jaringan
+  final bool isLoading;
+  final String? errorMessage;
+  final String? deliveryStatus;
+  final bool? isDelivered;
+
+  // Status Sinkronisasi Mode Operasi (Tahap 4)
+  final String modeSyncStatus;
+  final int modeVersion;
+  final int modeAckVersion;
+  final String? modeSyncError;
+  final DeviceMode? confirmedOperatingMode;
+
+  // Feedback kondisi aktual fisik aktuator (dari database atau MQTT)
+  final bool? mistMakerFeedback;
+  final bool? blowerFeedback;
+  final int? intakeFanFeedback;
+  final int? exhaustFanFeedback;
+  final bool? lampu1Feedback;
+  final bool? lampu2Feedback;
+  final bool? lampu3Feedback;
+  final bool? lampu4Feedback;
+  final bool? lampu5Feedback;
+  final DateTime? lastFeedbackReported;
+
   const DeviceControlState({
     this.operatingMode = DeviceMode.auto,
     this.mistMakerMode = DeviceMode.auto,
@@ -34,11 +59,38 @@ class DeviceControlState {
     this.lampu4On = false,
     this.lampu5On = false,
     bool? lampOn,
+    this.isLoading = false,
+    this.errorMessage,
+    this.deliveryStatus,
+    this.isDelivered,
+    this.modeSyncStatus = 'DEFAULT_UNCONFIRMED',
+    this.modeVersion = 0,
+    this.modeAckVersion = 0,
+    this.modeSyncError,
+    this.confirmedOperatingMode,
+    this.mistMakerFeedback,
+    this.blowerFeedback,
+    this.intakeFanFeedback,
+    this.exhaustFanFeedback,
+    this.lampu1Feedback,
+    this.lampu2Feedback,
+    this.lampu3Feedback,
+    this.lampu4Feedback,
+    this.lampu5Feedback,
+    this.lastFeedbackReported,
   }) : _lampOn = lampOn;
 
   /// Status lampu tunggal untuk tampilan UI
   bool get lampOn =>
       _lampOn ?? (lampu1On || lampu2On || lampu3On || lampu4On || lampu5On);
+
+  /// Status feedback lampu tunggal untuk tampilan UI
+  bool get lampFeedback =>
+      lampu1Feedback == true ||
+      lampu2Feedback == true ||
+      lampu3Feedback == true ||
+      lampu4Feedback == true ||
+      lampu5Feedback == true;
 
   /// Status apakah seluruh aktuator otomatis dalam mode AUTO
   bool get isAllAuto =>
@@ -55,7 +107,6 @@ class DeviceControlState {
       exhaustFanMode == DeviceMode.manual;
 
   /// Default mock state untuk slave1:
-  /// Operating Mode: AUTO, Mist Maker: OFF, Blower: ON, Intake: 60%, Exhaust: 50%, Lampu: OFF
   static const DeviceControlState defaultSlave1 = DeviceControlState(
     operatingMode: DeviceMode.auto,
     mistMakerMode: DeviceMode.auto,
@@ -70,7 +121,6 @@ class DeviceControlState {
   );
 
   /// Default mock state untuk slave2:
-  /// Operating Mode: MANUAL, Mist Maker: ON, Blower: OFF, Intake: 30%, Exhaust: 40%, Lampu: ON
   static const DeviceControlState defaultSlave2 = DeviceControlState(
     operatingMode: DeviceMode.manual,
     mistMakerMode: DeviceMode.manual,
@@ -85,7 +135,6 @@ class DeviceControlState {
   );
 
   /// Default mock state untuk slave3:
-  /// Operating Mode: AUTO, Mist Maker: OFF, Blower: OFF, Intake: 20%, Exhaust: 20%, Lampu: OFF
   static const DeviceControlState defaultSlave3 = DeviceControlState(
     operatingMode: DeviceMode.auto,
     mistMakerMode: DeviceMode.auto,
@@ -120,6 +169,28 @@ class DeviceControlState {
     bool? lampu4On,
     bool? lampu5On,
     bool? lampOn,
+    bool? isLoading,
+    String? errorMessage,
+    bool clearErrorMessage = false,
+    String? deliveryStatus,
+    bool? isDelivered,
+    String? modeSyncStatus,
+    int? modeVersion,
+    int? modeAckVersion,
+    String? modeSyncError,
+    bool clearModeSyncError = false,
+    DeviceMode? confirmedOperatingMode,
+    bool clearConfirmedOperatingMode = false,
+    bool? mistMakerFeedback,
+    bool? blowerFeedback,
+    int? intakeFanFeedback,
+    int? exhaustFanFeedback,
+    bool? lampu1Feedback,
+    bool? lampu2Feedback,
+    bool? lampu3Feedback,
+    bool? lampu4Feedback,
+    bool? lampu5Feedback,
+    DateTime? lastFeedbackReported,
   }) {
     return DeviceControlState(
       operatingMode: operatingMode ?? this.operatingMode,
@@ -137,6 +208,27 @@ class DeviceControlState {
       lampu4On: lampu4On ?? this.lampu4On,
       lampu5On: lampu5On ?? this.lampu5On,
       lampOn: lampOn ?? _lampOn,
+      isLoading: isLoading ?? this.isLoading,
+      errorMessage: clearErrorMessage ? null : (errorMessage ?? this.errorMessage),
+      deliveryStatus: deliveryStatus ?? this.deliveryStatus,
+      isDelivered: isDelivered ?? this.isDelivered,
+      modeSyncStatus: modeSyncStatus ?? this.modeSyncStatus,
+      modeVersion: modeVersion ?? this.modeVersion,
+      modeAckVersion: modeAckVersion ?? this.modeAckVersion,
+      modeSyncError: clearModeSyncError ? null : (modeSyncError ?? this.modeSyncError),
+      confirmedOperatingMode: clearConfirmedOperatingMode
+          ? null
+          : (confirmedOperatingMode ?? this.confirmedOperatingMode),
+      mistMakerFeedback: mistMakerFeedback ?? this.mistMakerFeedback,
+      blowerFeedback: blowerFeedback ?? this.blowerFeedback,
+      intakeFanFeedback: intakeFanFeedback ?? this.intakeFanFeedback,
+      exhaustFanFeedback: exhaustFanFeedback ?? this.exhaustFanFeedback,
+      lampu1Feedback: lampu1Feedback ?? this.lampu1Feedback,
+      lampu2Feedback: lampu2Feedback ?? this.lampu2Feedback,
+      lampu3Feedback: lampu3Feedback ?? this.lampu3Feedback,
+      lampu4Feedback: lampu4Feedback ?? this.lampu4Feedback,
+      lampu5Feedback: lampu5Feedback ?? this.lampu5Feedback,
+      lastFeedbackReported: lastFeedbackReported ?? this.lastFeedbackReported,
     );
   }
 }

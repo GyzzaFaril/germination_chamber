@@ -53,7 +53,10 @@ class LightMetricCard extends StatelessWidget {
 
           // Nilai Lux
           Text(
-            status.toLowerCase() == 'offline' ? '-- lux' : '$lux lux',
+            (status.toLowerCase() == 'belum ada data sensor' ||
+                    (status.toLowerCase() == 'offline' && lux == 0))
+                ? '-- lux'
+                : '$lux lux',
             style: const TextStyle(
               fontSize: 22,
               fontWeight: FontWeight.w700,

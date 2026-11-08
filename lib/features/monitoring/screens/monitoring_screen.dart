@@ -17,18 +17,179 @@ import '../../devices/services/device_controller.dart';
 import '../../devices/widgets/device_selector.dart';
 import '../../notifications/widgets/notification_bell_button.dart';
 
+import '../services/monitoring_api_service.dart';
+import '../../sensor/services/telemetry_service.dart';
+
 /// Screen utama untuk modul Monitoring yang sepenuhnya Device-Scoped
 class MonitoringScreen extends StatefulWidget {
-  const MonitoringScreen({super.key});
+  final MonitoringApiService? apiService;
+
+  const MonitoringScreen({super.key, this.apiService});
 
   @override
   State<MonitoringScreen> createState() => _MonitoringScreenState();
 }
 
 class _MonitoringScreenState extends State<MonitoringScreen> {
+  late final MonitoringApiService _apiService;
   String _tempHumidityPeriod = '6H';
   String _lightPeriod = '6H';
   String _waterLevelPeriod = '6H';
+
+  String? _lastLoadedSlaveKey;
+  final Map<String, List<TelemetryPoint>> _cachedPointsByPeriod = {};
+  List<SensorReadingRow>? _serverReadings;
+  String? _dbTimeText;
+  String? _dbDateText;
+
+  @override
+  void initState() {
+    super.initState();
+    _apiService = widget.apiService ?? MonitoringApiService();
+    final currentKey = DeviceController.instance.selectedSlaveKey;
+    _lastLoadedSlaveKey = currentKey;
+    DeviceController.instance.addListener(_handleDeviceChanged);
+    _loadAllData(currentKey);
+  }
+
+  @override
+  void dispose() {
+    DeviceController.instance.removeListener(_handleDeviceChanged);
+    super.dispose();
+  }
+
+  void _handleDeviceChanged() {
+    final currentKey = DeviceController.instance.selectedSlaveKey;
+    if (_lastLoadedSlaveKey != currentKey) {
+      _lastLoadedSlaveKey = currentKey;
+      _cachedPointsByPeriod.clear();
+      _serverReadings = null;
+      _loadAllData(currentKey);
+    }
+  }
+
+  Future<void> _loadAllData(String slaveKey) async {
+    _fetchLatestTelemetry(slaveKey);
+    _fetchHistoryForPeriod(slaveKey, _tempHumidityPeriod);
+    if (_lightPeriod != _tempHumidityPeriod) {
+      _fetchHistoryForPeriod(slaveKey, _lightPeriod);
+    }
+    if (_waterLevelPeriod != _tempHumidityPeriod &&
+        _waterLevelPeriod != _lightPeriod) {
+      _fetchHistoryForPeriod(slaveKey, _waterLevelPeriod);
+    }
+    _fetchReadings(slaveKey);
+  }
+
+  Future<void> _fetchLatestTelemetry(String slaveKey) async {
+    final result = await _apiService.fetchLatestTelemetry(slaveKey);
+    if (!mounted) return;
+
+    result.when(
+      success: (telemetry) {
+        if (telemetry != null) {
+          final dt = telemetry.recordedAt;
+          final timeStr =
+              '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+          final dateStr = '${dt.day} ${_monthName(dt.month)} ${dt.year}';
+
+          DeviceController.instance.updateSlaveSensorFromLatestTelemetry(
+            slaveKey: telemetry.slaveKey,
+            suhu1: telemetry.suhu1,
+            suhu2: telemetry.suhu2,
+            kelembaban1: telemetry.kelembaban1,
+            kelembaban2: telemetry.kelembaban2,
+            waterLevel: telemetry.waterLevel,
+            cahaya: telemetry.cahayaRawClear,
+          );
+          TelemetryService.useMqttDataSource();
+
+          setState(() {
+            _dbTimeText = timeStr;
+            _dbDateText = dateStr;
+          });
+        } else {
+          setState(() {
+            _dbTimeText = null;
+            _dbDateText = null;
+          });
+        }
+      },
+      failure: (message, statusCode) {
+        setState(() {
+          _dbTimeText = null;
+          _dbDateText = null;
+        });
+      },
+    );
+  }
+
+  Future<void> _fetchHistoryForPeriod(String slaveKey, String period) async {
+    final range = period.toLowerCase();
+    final result =
+        await _apiService.fetchTelemetryHistory(slaveKey, range: range);
+    if (!mounted) return;
+
+    result.when(
+      success: (history) {
+        final points = history.data
+            .map((dto) => dto.toTelemetryPoint(period: period))
+            .toList();
+        setState(() {
+          _cachedPointsByPeriod[period] = points;
+        });
+      },
+      failure: (message, statusCode) {
+        setState(() {
+          if (!TelemetryService.isMockDataSource) {
+            _cachedPointsByPeriod[period] = const [];
+          }
+        });
+      },
+    );
+  }
+
+  Future<void> _fetchReadings(String slaveKey) async {
+    final result = await _apiService.fetchLatestReadings(slaveKey, limit: 20);
+    if (!mounted) return;
+
+    result.when(
+      success: (readings) {
+        final rows = readings.map((r) => r.toSensorReadingRow()).toList();
+        setState(() {
+          _serverReadings = rows;
+        });
+      },
+      failure: (message, statusCode) {
+        setState(() {
+          if (!TelemetryService.isMockDataSource) {
+            _serverReadings = const [];
+          }
+        });
+      },
+    );
+  }
+
+  static String _monthName(int month) {
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'Mei',
+      'Jun',
+      'Jul',
+      'Agu',
+      'Sep',
+      'Okt',
+      'Nov',
+      'Des'
+    ];
+    if (month >= 1 && month <= 12) {
+      return months[month - 1];
+    }
+    return '';
+  }
 
   String _formatSubtitle(String period) {
     switch (period) {
@@ -55,8 +216,32 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
         final slave = DeviceController.instance.selectedSlave;
         final controlState =
             DeviceControlController.instance.getStateForSlave(slave.slaveKey);
-        final monitoringData =
+        final baseMonitoringData =
             MonitoringService.getDataForSlave(slave.slaveKey);
+
+        final isMockMode = TelemetryService.isMockDataSource;
+        final isOnline =
+            isMockMode ? baseMonitoringData.isOnline : slave.isOnline;
+        final monitoringData = MonitoringDeviceModel(
+          slaveKey: baseMonitoringData.slaveKey,
+          isOnline: isOnline,
+          temperature: baseMonitoringData.temperature,
+          humidity: baseMonitoringData.humidity,
+          light: baseMonitoringData.light,
+          waterLevel: baseMonitoringData.waterLevel,
+          latestReadings: _serverReadings ??
+              (isMockMode ? baseMonitoringData.latestReadings : const []),
+          getTelemetryPoints: (period) {
+            final cached = _cachedPointsByPeriod[period];
+            if (cached != null) {
+              return cached;
+            }
+            if (isMockMode) {
+              return baseMonitoringData.getTelemetryPoints(period);
+            }
+            return const [];
+          },
+        );
         final isDesktop = context.isDesktop;
 
         return Scaffold(
@@ -208,9 +393,12 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
-                      const Text(
-                        '14:32',
-                        style: TextStyle(
+                      Text(
+                        _dbTimeText ??
+                            (TelemetryService.isMockDataSource
+                                ? '14:32'
+                                : (slave.isOnline ? '14:32' : '--:--')),
+                        style: const TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.w700,
                           color: AppColors.primary,
@@ -219,7 +407,12 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        '26 Apr 2025',
+                        _dbDateText ??
+                            (TelemetryService.isMockDataSource
+                                ? '26 Apr 2025'
+                                : (slave.isOnline
+                                    ? '26 Apr 2025'
+                                    : 'Belum ada data')),
                         style: AppTypography.bodySmall.copyWith(
                           color: AppColors.lightTextSecondary,
                           fontSize: 11,
@@ -357,7 +550,9 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
             blower: controlState.blowerOn ? 'ON' : 'OFF',
             intakeFan: '${controlState.intakeFanSpeed} %',
             exhaustFan: '${controlState.exhaustFanSpeed} %',
-            system: slave.isOnline ? 'Online' : 'Offline',
+            system: TelemetryService.isMockDataSource
+                ? (data.isOnline ? 'Online' : 'Offline')
+                : slave.statusLabel,
           ),
         ),
       ],
@@ -382,16 +577,20 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
           blower: controlState.blowerOn ? 'ON' : 'OFF',
           intakeFan: '${controlState.intakeFanSpeed} %',
           exhaustFan: '${controlState.exhaustFanSpeed} %',
-          system: slave.isOnline ? 'Online' : 'Offline',
+          system: TelemetryService.isMockDataSource
+              ? (data.isOnline ? 'Online' : 'Offline')
+              : slave.statusLabel,
         ),
       ],
     );
   }
 
-  /// Placeholder saat grafik dalam keadaan offline
-  Widget _buildOfflineChartPlaceholder() {
+  /// Placeholder saat grafik dalam keadaan offline atau belum ada data
+  Widget _buildEmptyChartPlaceholder({bool isOnline = true}) {
     return Container(
-      key: const Key('monitoring_chart_offline_placeholder'),
+      key: Key(isOnline
+          ? 'monitoring_chart_empty_placeholder'
+          : 'monitoring_chart_offline_placeholder'),
       height: 150,
       width: double.infinity,
       alignment: Alignment.center,
@@ -400,14 +599,20 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
         borderRadius: BorderRadius.circular(6),
         border: Border.all(color: const Color(0xFFE2E8F0)),
       ),
-      child: const Column(
+      child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(Icons.cloud_off_rounded, size: 28, color: Color(0xFF94A3B8)),
-          SizedBox(height: 6),
+          Icon(
+            isOnline ? Icons.bar_chart_outlined : Icons.cloud_off_rounded,
+            size: 28,
+            color: const Color(0xFF94A3B8),
+          ),
+          const SizedBox(height: 6),
           Text(
-            'Perangkat Offline — Grafik Tidak Tersedia',
-            style: TextStyle(
+            isOnline
+                ? 'Belum ada data sensor untuk periode ini'
+                : 'Perangkat Offline — Grafik Tidak Tersedia',
+            style: const TextStyle(
               fontSize: 12,
               fontWeight: FontWeight.w600,
               color: Color(0xFF64748B),
@@ -435,6 +640,8 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
         setState(() {
           _tempHumidityPeriod = period;
         });
+        final slave = DeviceController.instance.selectedSlave;
+        _fetchHistoryForPeriod(slave.slaveKey, period);
       },
       legends: [
         _buildLegendItem(
@@ -447,8 +654,8 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
           label: 'Kelembapan (%RH)',
         ),
       ],
-      chart: !data.isOnline
-          ? _buildOfflineChartPlaceholder()
+      chart: points.isEmpty
+          ? _buildEmptyChartPlaceholder(isOnline: data.isOnline)
           : TelemetryLineChart(
               key: const Key('chart_temp_humidity'),
               timeLabels: timeLabels,
@@ -475,12 +682,16 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
       title: 'Cahaya',
       subtitle: data.isOnline
           ? _formatSubtitle(_lightPeriod)
-          : 'Perangkat Offline',
+          : (points.isEmpty
+              ? 'Perangkat Offline'
+              : '${_formatSubtitle(_lightPeriod)} (Terakhir)'),
       selectedPeriod: _lightPeriod,
       onPeriodChanged: (period) {
         setState(() {
           _lightPeriod = period;
         });
+        final slave = DeviceController.instance.selectedSlave;
+        _fetchHistoryForPeriod(slave.slaveKey, period);
       },
       legends: [
         _buildLegendItem(
@@ -494,8 +705,8 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
           isDashed: true,
         ),
       ],
-      chart: !data.isOnline
-          ? _buildOfflineChartPlaceholder()
+      chart: points.isEmpty
+          ? _buildEmptyChartPlaceholder(isOnline: data.isOnline)
           : TelemetryLineChart(
               key: const Key('chart_light'),
               timeLabels: timeLabels,
@@ -520,12 +731,16 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
       title: 'Water Level',
       subtitle: data.isOnline
           ? _formatSubtitle(_waterLevelPeriod)
-          : 'Perangkat Offline',
+          : (points.isEmpty
+              ? 'Perangkat Offline'
+              : '${_formatSubtitle(_waterLevelPeriod)} (Terakhir)'),
       selectedPeriod: _waterLevelPeriod,
       onPeriodChanged: (period) {
         setState(() {
           _waterLevelPeriod = period;
         });
+        final slave = DeviceController.instance.selectedSlave;
+        _fetchHistoryForPeriod(slave.slaveKey, period);
       },
       legends: [
         _buildLegendItem(
@@ -539,8 +754,8 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
           isDashed: true,
         ),
       ],
-      chart: !data.isOnline
-          ? _buildOfflineChartPlaceholder()
+      chart: points.isEmpty
+          ? _buildEmptyChartPlaceholder(isOnline: data.isOnline)
           : TelemetryLineChart(
               key: const Key('chart_water_level'),
               timeLabels: timeLabels,

@@ -50,26 +50,34 @@ class MqttTelemetryDataSource implements TelemetryDataSource {
 
     final s = slave.sensor;
     final isOnline = slave.isOnline;
+    final hasData = slave.hasSensorData;
+
+    final defaultStatus = !isOnline
+        ? (slave.connectionStatus.toLowerCase() == 'unknown'
+            ? 'Unknown'
+            : 'Offline')
+        : (hasData ? 'Within range' : 'Belum ada data sensor');
 
     return ChamberTelemetry(
       slaveKey: slaveKey,
       isOffline: !isOnline,
-      temperature: isOnline ? s.suhuAverage : 0.0,
-      sensor1Temperature: isOnline ? s.suhu1 : 0.0,
-      sensor2Temperature: isOnline ? s.suhu2 : 0.0,
-      temperatureStatus: isOnline ? 'Within range' : 'Offline',
-      humidity: isOnline ? s.kelembabanAverage.round() : 0,
-      sensor1Humidity: isOnline ? s.kelembaban1.round() : 0,
-      sensor2Humidity: isOnline ? s.kelembaban2.round() : 0,
-      humidityStatus: isOnline ? 'Within range' : 'Offline',
-      lightLux: isOnline ? s.cahaya : 0,
-      ambientLightLux: isOnline ? s.cahaya : 0,
-      lightStatus: isOnline ? 'Within range' : 'Offline',
+      temperature: hasData ? s.suhuAverage : 0.0,
+      sensor1Temperature: hasData ? s.suhu1 : 0.0,
+      sensor2Temperature: hasData ? s.suhu2 : 0.0,
+      temperatureStatus: defaultStatus,
+      humidity: hasData ? s.kelembabanAverage.round() : 0,
+      sensor1Humidity: hasData ? s.kelembaban1.round() : 0,
+      sensor2Humidity: hasData ? s.kelembaban2.round() : 0,
+      humidityStatus: defaultStatus,
+      lightLux: hasData ? s.cahaya : 0,
+      ambientLightLux: hasData ? s.cahaya : 0,
+      lightStatus: defaultStatus,
       waterLevel: WaterLevelTelemetry(
         slaveKey: slaveKey,
-        percentage: isOnline ? s.waterLevel : 0,
-        status: isOnline ? 'Normal' : 'Offline',
-        description: isOnline ? 'Bak air / Mist Maker' : 'Sensor tidak terhubung',
+        percentage: hasData ? s.waterLevel : 0,
+        status: isOnline && hasData ? 'Normal' : defaultStatus,
+        description:
+            hasData ? 'Bak air / Mist Maker' : 'Belum ada data sensor',
         isOffline: !isOnline,
       ),
     );

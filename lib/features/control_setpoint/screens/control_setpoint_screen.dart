@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import '../../../core/responsive/responsive_context.dart';
 import '../../../core/theme/app_colors.dart';
@@ -13,6 +14,7 @@ import '../../devices/widgets/device_selector.dart';
 import '../../sensor/services/telemetry_service.dart';
 import '../../notifications/widgets/notification_bell_button.dart';
 import '../../setpoint/models/setpoint_data.dart';
+import '../../setpoint/services/setpoint_api_service.dart';
 import '../../setpoint/services/setpoint_protection.dart';
 import '../../setpoint/widgets/automatic_logic_card.dart';
 import '../../setpoint/widgets/discard_confirm_dialog.dart';
@@ -23,16 +25,25 @@ import '../../setpoint/widgets/ventilation_defaults_card.dart';
 /// Screen gabungan "Control & Setpoint" yang menyatukan konfigurasi Environmental Setpoint
 /// dan operasional Device Control dalam satu konteks aktif selectedDevice.
 class ControlSetpointScreen extends StatefulWidget {
-  const ControlSetpointScreen({super.key});
+  final SetpointApiService? setpointApiService;
+
+  const ControlSetpointScreen({super.key, this.setpointApiService});
 
   @override
   State<ControlSetpointScreen> createState() => _ControlSetpointScreenState();
 }
 
 class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
+  late final SetpointApiService _apiService;
+
   // Saved State & Draft State untuk Setpoint
   late SetpointData _savedState;
   late SetpointData _draftState;
+
+  // Status loading dan error untuk integrasi API Setpoint
+  bool _isLoadingSetpoints = false;
+  bool _isSavingSetpoints = false;
+  String? _setpointErrorMessage;
 
   // Saved defaults untuk kartu informasi mode AUTO ventilasi
   late int _savedIntakeDefault;
@@ -129,8 +140,11 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
   @override
   void initState() {
     super.initState();
-    _savedState = SetpointProtection.savedData;
-    _draftState = SetpointProtection.savedData;
+    _apiService = widget.setpointApiService ?? SetpointProtection.apiService;
+
+    final currentKey = DeviceController.instance.selectedSlaveKey;
+    _savedState = SetpointProtection.getCacheForSlave(currentKey);
+    _draftState = _savedState;
 
     _savedIntakeDefault = _savedState.intakeFanSpeed;
     _savedExhaustDefault = _savedState.exhaustFanSpeed;
@@ -148,19 +162,72 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
     // Sinkronisasi saat device aktif atau state kontrol berubah
     DeviceController.instance.addListener(_handleDeviceChanged);
     DeviceControlController.instance.addListener(_handleControlStateChanged);
+
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadActuators();
+      _fetchServerSetpoints(currentKey);
+    });
+  }
+
+  void _loadActuators() {
+    final slaveKey = DeviceController.instance.selectedSlaveKey;
+    DeviceControlController.instance.fetchActuators(slaveKey);
+  }
+
+  /// Mengambil setpoint dari REST API backend
+  Future<void> _fetchServerSetpoints(String slaveKey) async {
+    if (!mounted) return;
+    setState(() {
+      _isLoadingSetpoints = true;
+      _setpointErrorMessage = null;
+    });
+
+    final result = await _apiService.fetchSetpoints(slaveKey);
+
+    if (!mounted) return;
+
+    if (slaveKey != DeviceController.instance.selectedSlaveKey) {
+      return;
+    }
+
+    result.when(
+      success: (data) {
+        setState(() {
+          _isLoadingSetpoints = false;
+          _setpointErrorMessage = null;
+          _savedState = data;
+          _draftState = data;
+          SetpointProtection.updateCacheForSlave(slaveKey, data);
+          _savedIntakeDefault = data.intakeFanSpeed;
+          _savedExhaustDefault = data.exhaustFanSpeed;
+          _savedBlowerDelaySeconds = data.blowerDelay;
+          _updateControllersFromState();
+        });
+      },
+      failure: (message, statusCode) {
+        setState(() {
+          _isLoadingSetpoints = false;
+          _setpointErrorMessage = message;
+        });
+      },
+    );
   }
 
   void _handleDeviceChanged() {
     if (!mounted) return;
+    final newKey = DeviceController.instance.selectedSlaveKey;
+    _loadActuators();
     setState(() {
-      _savedState = SetpointProtection.savedData;
-      _draftState = SetpointProtection.savedData;
+      _savedState = SetpointProtection.getCacheForSlave(newKey);
+      _draftState = _savedState;
       _savedIntakeDefault = _savedState.intakeFanSpeed;
       _savedExhaustDefault = _savedState.exhaustFanSpeed;
       _savedBlowerDelaySeconds = _savedState.blowerDelay;
-
+      _setpointErrorMessage = null;
       _updateControllersFromState();
     });
+
+    _fetchServerSetpoints(newKey);
   }
 
   void _handleControlStateChanged() {
@@ -869,33 +936,89 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
 
     setState(() {
       _draftState = _savedState;
+      _setpointErrorMessage = null;
       _updateControllersFromState();
     });
   }
 
   // --- Save Changes Handlers ---
   void _saveChangesSilently() {
+    final currentKey = DeviceController.instance.selectedSlaveKey;
+    final diff = _draftState.diff(_savedState);
+    if (diff.isNotEmpty) {
+      unawaited(_apiService.updateSetpoints(currentKey, diff));
+    }
     _savedState = _draftState;
-    SetpointProtection.savedData = _savedState;
+    SetpointProtection.updateCacheForSlave(currentKey, _savedState);
     _savedIntakeDefault = _savedState.intakeFanSpeed;
     _savedExhaustDefault = _savedState.exhaustFanSpeed;
     _savedBlowerDelaySeconds = _savedState.blowerDelay;
   }
 
-  void _saveChanges() {
+  Future<void> _saveChanges() async {
     FocusScope.of(context).unfocus();
 
+    final currentKey = DeviceController.instance.selectedSlaveKey;
+    final diff = _draftState.diff(_savedState);
+
+    if (diff.isEmpty) {
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Tidak ada perubahan setpoint untuk disimpan'),
+          duration: Duration(seconds: 2),
+        ),
+      );
+      return;
+    }
+
     setState(() {
-      _saveChangesSilently();
+      _isSavingSetpoints = true;
+      _setpointErrorMessage = null;
     });
 
-    ScaffoldMessenger.of(context).clearSnackBars();
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        content: Text('Setpoint changes applied successfully'),
-        backgroundColor: AppColors.primary,
-        duration: Duration(seconds: 2),
-      ),
+    final result = await _apiService.updateSetpoints(currentKey, diff);
+
+    if (!mounted) return;
+
+    setState(() {
+      _isSavingSetpoints = false;
+    });
+
+    result.when(
+      success: (serverData) {
+        setState(() {
+          _savedState = serverData;
+          _draftState = serverData;
+          SetpointProtection.updateCacheForSlave(currentKey, serverData);
+          _savedIntakeDefault = serverData.intakeFanSpeed;
+          _savedExhaustDefault = serverData.exhaustFanSpeed;
+          _savedBlowerDelaySeconds = serverData.blowerDelay;
+          _updateControllersFromState();
+        });
+
+        ScaffoldMessenger.of(context).clearSnackBars();
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Setpoint changes applied successfully'),
+            backgroundColor: AppColors.primary,
+            duration: Duration(seconds: 2),
+          ),
+        );
+      },
+      failure: (message, statusCode) {
+        setState(() {
+          _setpointErrorMessage = 'Gagal menyimpan setpoint: $message';
+        });
+        ScaffoldMessenger.of(context).clearSnackBars();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Gagal menyimpan setpoint: $message'),
+            backgroundColor: AppColors.error,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+      },
     );
   }
 
@@ -903,6 +1026,7 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
   Widget build(BuildContext context) {
     final isDesktop = context.isDesktop;
     final slaveKey = DeviceController.instance.selectedSlaveKey;
+    final slave = DeviceController.instance.selectedSlave;
     final controlState =
         DeviceControlController.instance.getStateForSlave(slaveKey);
     final waterLevel = TelemetryService.getWaterLevelForSlave(slaveKey);
@@ -952,6 +1076,49 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
 
                     const SizedBox(height: 16),
 
+                    if (_isLoadingSetpoints || _isSavingSetpoints)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 12),
+                        child: LinearProgressIndicator(
+                          minHeight: 3,
+                          backgroundColor: Color(0xFFE2E8F0),
+                          valueColor: AlwaysStoppedAnimation<Color>(AppColors.primary),
+                        ),
+                      ),
+
+                    if (_setpointErrorMessage != null)
+                      Container(
+                        key: const Key('setpoint_error_banner'),
+                        margin: const EdgeInsets.only(bottom: 12),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF2F2),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFFFCA5A5)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.error_outline_rounded, color: Color(0xFFDC2626), size: 18),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _setpointErrorMessage!,
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  color: Color(0xFFB91C1C),
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.refresh_rounded, color: Color(0xFFB91C1C), size: 18),
+                              tooltip: 'Coba Lagi',
+                              onPressed: () => _fetchServerSetpoints(DeviceController.instance.selectedSlaveKey),
+                            ),
+                          ],
+                        ),
+                      ),
+
                     LayoutBuilder(
                       builder: (context, constraints) {
                         if (constraints.maxWidth >= 1050) {
@@ -988,6 +1155,165 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                     ),
 
                     const SizedBox(height: 16),
+
+                    if (controlState.isLoading)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 12),
+                        child: LinearProgressIndicator(
+                          minHeight: 3,
+                          backgroundColor: Color(0xFFE2E8F0),
+                          valueColor: AlwaysStoppedAnimation<Color>(AppColors.primary),
+                        ),
+                      ),
+
+                    if (controlState.errorMessage != null)
+                      Container(
+                        key: const Key('actuator_error_banner'),
+                        margin: const EdgeInsets.only(bottom: 12),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFEF2F2),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFFFCA5A5)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.error_outline_rounded, color: Color(0xFFDC2626), size: 18),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                controlState.errorMessage!,
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  color: Color(0xFFB91C1C),
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+
+                    if (controlState.isDelivered == true && controlState.deliveryStatus != null)
+                      Container(
+                        key: const Key('actuator_delivery_banner'),
+                        margin: const EdgeInsets.only(bottom: 12),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF0FDF4),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFFBBF7D0)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.check_circle_outline_rounded, color: Color(0xFF16A34A), size: 18),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                '${controlState.deliveryStatus!} • Telemetry firmware: ${controlState.lastFeedbackReported != null ? "Tercatat (${controlState.lastFeedbackReported!.toLocal().toIso8601String().substring(11, 19)})" : "Menunggu laporan"} • Perangkat fisik: Belum terverifikasi (Mode simulasi)',
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: Color(0xFF15803D),
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+
+                    if (controlState.isDelivered == false && controlState.deliveryStatus != null)
+                      Container(
+                        key: const Key('actuator_warning_banner'),
+                        margin: const EdgeInsets.only(bottom: 12),
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFFBEB),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFFFDE68A)),
+                        ),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.warning_amber_rounded, color: Color(0xFFD97706), size: 18),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                controlState.deliveryStatus!,
+                                style: const TextStyle(
+                                  fontSize: 12.5,
+                                  color: Color(0xFF92400E),
+                                  fontWeight: FontWeight.w500,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+
+                    // Panel Status Integrasi Jalur Kontrol Aktuator (4 Tahap Transparan)
+                    Container(
+                      key: const Key('actuator_integration_status_panel'),
+                      margin: const EdgeInsets.only(bottom: 14),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF8FAFC),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(Icons.info_outline_rounded, size: 15, color: Color(0xFF64748B)),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  'Status Jalur Kontrol Aktuator (${slave.displayName})',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF334155),
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              _buildStatusChip(
+                                label: 'Perintah Target',
+                                value: controlState.isLoading ? 'Menyimpan...' : 'Tersimpan (MySQL)',
+                                isSuccess: !controlState.isLoading,
+                              ),
+                              _buildStatusChip(
+                                label: 'Broker MQTT',
+                                value: controlState.isDelivered == false
+                                    ? 'Belum Terkirim'
+                                    : (controlState.isDelivered == true ? 'Terpublikasi' : 'Siap Kirim'),
+                                isSuccess: controlState.isDelivered != false,
+                              ),
+                              _buildStatusChip(
+                                label: 'Telemetry ESP32',
+                                value: controlState.lastFeedbackReported != null
+                                    ? 'Diterima'
+                                    : 'Menunggu',
+                                isSuccess: controlState.lastFeedbackReported != null,
+                              ),
+                              _buildStatusChip(
+                                label: 'Hardware Fisik',
+                                value: 'Mode Simulasi',
+                                isNeutral: true,
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
 
                     // Global Operating Mode Selector
                     OperatingModeSelector(
@@ -1130,6 +1456,53 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
         ),
         bottomNavigationBar:
             hasUnsavedChanges ? _buildStickyActionBar(isDesktop) : null,
+      ),
+    );
+  }
+
+  Widget _buildStatusChip({
+    required String label,
+    required String value,
+    bool isSuccess = false,
+    bool isNeutral = false,
+  }) {
+    final Color bg = isNeutral
+        ? const Color(0xFFF1F5F9)
+        : (isSuccess ? const Color(0xFFF0FDF4) : const Color(0xFFFFFBEB));
+    final Color border = isNeutral
+        ? const Color(0xFFCBD5E1)
+        : (isSuccess ? const Color(0xFFBBF7D0) : const Color(0xFFFDE68A));
+    final Color text = isNeutral
+        ? const Color(0xFF475569)
+        : (isSuccess ? const Color(0xFF166534) : const Color(0xFF92400E));
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: border, width: 1),
+      ),
+      child: RichText(
+        text: TextSpan(
+          style: const TextStyle(fontSize: 11),
+          children: [
+            TextSpan(
+              text: '$label: ',
+              style: TextStyle(
+                color: text.withValues(alpha: 0.8),
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+            TextSpan(
+              text: value,
+              style: TextStyle(
+                color: text,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -1426,7 +1799,7 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                       Expanded(
                         child: ElevatedButton(
                           key: const Key('action_bar_apply_btn'),
-                          onPressed: _saveChanges,
+                          onPressed: _isSavingSetpoints ? null : _saveChanges,
                           style: ElevatedButton.styleFrom(
                             backgroundColor: AppColors.primary,
                             foregroundColor: Colors.white,
@@ -1436,15 +1809,24 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                               borderRadius: BorderRadius.circular(6),
                             ),
                           ),
-                          child: const Text(
-                            'Apply changes',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
+                          child: _isSavingSetpoints
+                              ? const SizedBox(
+                                  width: 16,
+                                  height: 16,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Text(
+                                  'Apply changes',
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                         ),
                       ),
                     ],
@@ -1524,7 +1906,7 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                   const SizedBox(width: 12),
                   ElevatedButton(
                     key: const Key('action_bar_apply_btn'),
-                    onPressed: _saveChanges,
+                    onPressed: _isSavingSetpoints ? null : _saveChanges,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.primary,
                       foregroundColor: Colors.white,
@@ -1534,13 +1916,22 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                         borderRadius: BorderRadius.circular(6),
                       ),
                     ),
-                    child: const Text(
-                      'Apply changes',
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
+                    child: _isSavingSetpoints
+                        ? const SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Text(
+                            'Apply changes',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                   ),
                 ],
               ),

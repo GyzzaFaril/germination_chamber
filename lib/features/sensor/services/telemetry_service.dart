@@ -36,6 +36,13 @@ class TelemetryService {
     );
   }
 
+  /// Memeriksa apakah data source saat ini adalah MockTelemetryDataSource
+  static bool get isMockDataSource {
+    final repo = _repository;
+    return repo is TelemetryRepositoryImpl &&
+        repo.dataSource is MockTelemetryDataSource;
+  }
+
   /// Mengambil data telemetri lengkap (Temperature, Humidity, Light, Water Level) per slaveKey
   static ChamberTelemetry getTelemetryForSlave(String slaveKey) {
     return _repository.getTelemetryForSlave(slaveKey);

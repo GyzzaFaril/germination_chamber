@@ -136,6 +136,28 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
   }
 
   /**
+   * Menjalankan operasi dalam transaksi MySQL (BEGIN -> COMMIT / ROLLBACK)
+   * menggunakan satu connection dari pool.
+   */
+  async withTransaction<T>(
+    operation: (conn: import('mysql2/promise').PoolConnection) => Promise<T>,
+  ): Promise<T> {
+    const pool = this.getPool();
+    const connection = await pool.getConnection();
+    try {
+      await connection.beginTransaction();
+      const result = await operation(connection);
+      await connection.commit();
+      return result;
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
+  }
+
+  /**
    * Executes a lightweight test query (SELECT 1 AS result) to verify query execution.
    */
   async executeTestQuery(): Promise<{ status: 'ok'; result: number }> {
@@ -146,6 +168,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       result: Number(firstRow?.result ?? 1),
     };
   }
+
 
   async checkHealth(): Promise<DatabaseHealthResult> {
     this.initPool();

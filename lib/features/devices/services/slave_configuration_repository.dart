@@ -83,3 +83,26 @@ class InMemorySlaveConfigurationRepository implements SlaveConfigurationReposito
     });
   }
 }
+
+/// Implementasi repository berbasis HTTP REST API NestJS
+class HttpSlaveConfigurationRepository implements SlaveConfigurationRepository {
+  final Future<Map<String, SlaveConfigItem>> Function()? _customLoader;
+
+  HttpSlaveConfigurationRepository({
+    Future<Map<String, SlaveConfigItem>> Function()? customLoader,
+  }) : _customLoader = customLoader;
+
+  @override
+  Future<Map<String, SlaveConfigItem>> loadConfigurations() async {
+    if (_customLoader != null) {
+      return _customLoader();
+    }
+    return {};
+  }
+
+  @override
+  Future<void> saveConfigurations(Map<String, SlaveConfigItem> configs) async {
+    // REST API melakukan persistensi mutasi secara granular via ChamberApiService
+  }
+}
+

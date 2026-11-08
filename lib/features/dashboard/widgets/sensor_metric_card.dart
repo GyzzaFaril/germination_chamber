@@ -12,8 +12,8 @@ class SensorMetricCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isOffline = metric.statusLabel?.toLowerCase() == 'offline' ||
-        metric.statusLabel?.toLowerCase() == 'device terputus';
+    final hasNoData = metric.statusLabel?.toLowerCase() == 'belum ada data sensor' ||
+        (metric.temperature == 0.0 && metric.humidity == 0);
 
     return Container(
       decoration: BoxDecoration(
@@ -65,7 +65,7 @@ class SensorMetricCard extends StatelessWidget {
               ),
               const SizedBox(width: 4),
               Text(
-                isOffline
+                hasNoData
                     ? '-- °C'
                     : '${metric.temperature.toStringAsFixed(1)} °C',
                 style: const TextStyle(
@@ -94,11 +94,11 @@ class SensorMetricCard extends StatelessWidget {
                   ),
                   const SizedBox(width: 4),
                   Text(
-                    isOffline ? '-- %RH' : '${metric.humidity} %RH',
+                    hasNoData ? '-- %RH' : '${metric.humidity} %RH',
                     style: TextStyle(
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
-                      color: isOffline
+                      color: hasNoData
                           ? const Color(0xFF64748B)
                           : AppColors.secondary,
                     ),

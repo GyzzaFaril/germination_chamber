@@ -34,19 +34,20 @@ class DeviceNoticeCard extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  'Catatan',
+                  'Catatan Keamanan Perangkat Keras',
                   style: TextStyle(
-                    fontSize: 15,
+                    fontSize: 14,
                     fontWeight: FontWeight.w700,
                     color: AppColors.lightTextPrimary,
                   ),
                 ),
                 SizedBox(height: 3),
                 Text(
-                  'Pada mode MANUAL, kontrol otomatis dinonaktifkan',
+                  'Output GPIO fisik dinonaktifkan (ENABLE_PHYSICAL_ACTUATORS = false) demi keselamatan perangkat. Perintah tersimpan di database dan diteruskan via MQTT, namun pengujian fisik hardware belum diaktifkan.',
                   style: TextStyle(
-                    fontSize: 12.5,
+                    fontSize: 12,
                     color: AppColors.lightTextSecondary,
+                    height: 1.4,
                   ),
                 ),
               ],

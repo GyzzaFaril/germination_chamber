@@ -1,13 +1,20 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../../core/network/api_result.dart';
+import '../models/chamber_item.dart';
 import '../models/chamber_slave_data.dart';
+import 'chamber_api_service.dart';
 import 'slave_configuration_repository.dart';
 import '../../device_control/services/device_control_controller.dart';
 
 /// Controller terpusat untuk manajemen Germination Chamber Slaves berbasis ChangeNotifier.
 /// Mengelola daftar slave dinamis (slave1, slave2, ...) di bawah 1 Mini PC controller.
 class DeviceController extends ChangeNotifier {
-  DeviceController._({SlaveConfigurationRepository? repository})
-      : _repository = repository ?? InMemorySlaveConfigurationRepository() {
+  DeviceController._({
+    SlaveConfigurationRepository? repository,
+    ChamberApiService? apiService,
+  })  : _repository = repository ?? InMemorySlaveConfigurationRepository(),
+        _apiService = apiService ?? ChamberApiService() {
     _initSlaves();
   }
 
@@ -15,51 +22,73 @@ class DeviceController extends ChangeNotifier {
   static final DeviceController instance = DeviceController._();
 
   final SlaveConfigurationRepository _repository;
+  ChamberApiService _apiService;
+
+  /// Mengizinkan override ChamberApiService (misal untuk testing/mocking)
+  void setApiService(ChamberApiService apiService) {
+    _apiService = apiService;
+  }
 
   late Map<String, ChamberSlaveData> _slaves;
   late String _selectedSlaveKey;
 
-  /// Default mock slaves untuk inisialisasi awal
+  Timer? _periodicSyncTimer;
+  bool _isSyncing = false;
+  bool _isLoadingChambers = false;
+  String? _syncError;
+
+  bool get isSyncing => _isSyncing;
+  bool get isLoadingChambers => _isLoadingChambers;
+  String? get syncError => _syncError;
+  bool get isPeriodicSyncRunning =>
+      _periodicSyncTimer != null && _periodicSyncTimer!.isActive;
+
+  /// Default mock slaves untuk inisialisasi awal.
+  /// Dimulai dengan isOnline: false dan connectionStatus: 'unknown' sampai backend disinkronkan.
   static final Map<String, ChamberSlaveData> initialSlaves = {
     'slave1': const ChamberSlaveData(
       slaveKey: 'slave1',
       displayName: 'Chamber 1',
       sensor: SlaveSensorData(
-        suhu1: 27.8,
-        suhu2: 28.3,
-        kelembaban1: 85.0,
-        kelembaban2: 82.0,
-        waterLevel: 80,
-        cahaya: 7420,
+        suhu1: 0.0,
+        suhu2: 0.0,
+        kelembaban1: 0.0,
+        kelembaban2: 0.0,
+        waterLevel: 0,
+        cahaya: 0,
       ),
       actuator: SlaveActuatorData(
         mistMaker: false,
-        blower: true,
-        intakeFan: 60,
-        exhaustFan: 50,
+        blower: false,
+        intakeFan: 0,
+        exhaustFan: 0,
         lampu: false,
       ),
-      isOnline: true,
+      isOnline: false,
+      connectionStatus: 'unknown',
+      hasSensorData: false,
     ),
     'slave2': const ChamberSlaveData(
       slaveKey: 'slave2',
       displayName: 'Chamber 2',
       sensor: SlaveSensorData(
-        suhu1: 27.5,
-        suhu2: 28.0,
-        kelembaban1: 82.0,
-        kelembaban2: 80.0,
-        waterLevel: 75,
-        cahaya: 6850,
+        suhu1: 0.0,
+        suhu2: 0.0,
+        kelembaban1: 0.0,
+        kelembaban2: 0.0,
+        waterLevel: 0,
+        cahaya: 0,
       ),
       actuator: SlaveActuatorData(
-        mistMaker: true,
+        mistMaker: false,
         blower: false,
-        intakeFan: 30,
-        exhaustFan: 40,
-        lampu: true,
+        intakeFan: 0,
+        exhaustFan: 0,
+        lampu: false,
       ),
-      isOnline: true,
+      isOnline: false,
+      connectionStatus: 'unknown',
+      hasSensorData: false,
     ),
     'slave3': const ChamberSlaveData(
       slaveKey: 'slave3',
@@ -75,11 +104,13 @@ class DeviceController extends ChangeNotifier {
       actuator: SlaveActuatorData(
         mistMaker: false,
         blower: false,
-        intakeFan: 20,
-        exhaustFan: 20,
+        intakeFan: 0,
+        exhaustFan: 0,
         lampu: false,
       ),
       isOnline: false,
+      connectionStatus: 'unknown',
+      hasSensorData: false,
     ),
   };
 
@@ -247,6 +278,23 @@ class DeviceController extends ChangeNotifier {
     _repository.saveConfigurations(configs);
   }
 
+  /// Memulai pembaruan status berkala setiap 10-15 detik (default 12 detik)
+  void startPeriodicSync({
+    Duration interval = const Duration(seconds: 12),
+    bool includeInactive = true,
+  }) {
+    _periodicSyncTimer?.cancel();
+    _periodicSyncTimer = Timer.periodic(interval, (_) {
+      syncChambersWithBackend(includeInactive: includeInactive);
+    });
+  }
+
+  /// Menghentikan pembaruan status berkala
+  void stopPeriodicSync() {
+    _periodicSyncTimer?.cancel();
+    _periodicSyncTimer = null;
+  }
+
   /// Root object model yang dapat di-serialize ke JSON GerminationChamber
   GerminationChamberRoot get rootData =>
       GerminationChamberRoot(slaves: Map.unmodifiable(_slaves));
@@ -260,13 +308,34 @@ class DeviceController extends ChangeNotifier {
       final incomingSlave = entry.value;
       final existing = _slaves[key];
 
+      // Proteksi chamber nonaktif: chamber tidak aktif tidak boleh ditampilkan sebagai Online
+      final backendChamber = _backendChambers.firstWhere(
+        (c) => c.slaveKey == key,
+        orElse: () => ChamberItem(
+          slaveKey: key,
+          displayName: incomingSlave.displayName,
+          isActive: true,
+        ),
+      );
+      if (!backendChamber.isActive) {
+        continue;
+      }
+
       if (existing != null) {
         _slaves[key] = incomingSlave.copyWith(
           displayName: existing.displayName,
           isOnline: true,
+          connectionStatus: 'online',
+          lastSeenAt: DateTime.now(),
+          hasSensorData: true,
         );
       } else {
-        _slaves[key] = incomingSlave.copyWith(isOnline: true);
+        _slaves[key] = incomingSlave.copyWith(
+          isOnline: true,
+          connectionStatus: 'online',
+          lastSeenAt: DateTime.now(),
+          hasSensorData: true,
+        );
       }
       changed = true;
 
@@ -288,6 +357,9 @@ class DeviceController extends ChangeNotifier {
     _slaves[slaveKey] = slaveData.copyWith(
       displayName: existing?.displayName ?? slaveData.displayName,
       isOnline: true,
+      connectionStatus: 'online',
+      lastSeenAt: DateTime.now(),
+      hasSensorData: true,
     );
     DeviceControlController.instance.updateFromActuator(
       slaveKey,
@@ -296,10 +368,223 @@ class DeviceController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Memperbarui atau menambahkan data slave langsung dari model ChamberItem
+  void updateFromEntry(ChamberItem entry) {
+    _backendChambers.removeWhere((c) => c.slaveKey == entry.slaveKey);
+    _backendChambers.add(entry);
+    if (entry.isActive) {
+      final existing = _slaves[entry.slaveKey];
+      final isOnline = entry.connectionStatus == ChamberConnectionStatus.online;
+      if (existing != null) {
+        _slaves[entry.slaveKey] = existing.copyWith(
+          displayName: entry.displayName,
+          connectionStatus: entry.connectionStatus.name,
+          lastSeenAt: entry.lastSeenAt,
+          isOnline: isOnline,
+        );
+      } else {
+        _slaves[entry.slaveKey] = ChamberSlaveData.fromChamberItem(entry);
+      }
+    } else {
+      _slaves.remove(entry.slaveKey);
+    }
+    notifyListeners();
+  }
+
+  /// Memperbarui pembacaan sensor satu slave dari data telemetri REST API terbaru.
+  /// Menandai hasSensorData: true tanpa memaksakan status koneksi menjadi online.
+  void updateSlaveSensorFromLatestTelemetry({
+    required String slaveKey,
+    required double suhu1,
+    required double suhu2,
+    required double kelembaban1,
+    required double kelembaban2,
+    required int waterLevel,
+    required int cahaya,
+    bool? isOnline,
+  }) {
+    final existing = _slaves[slaveKey];
+    if (existing != null) {
+      _slaves[slaveKey] = existing.copyWith(
+        sensor: existing.sensor.copyWith(
+          suhu1: suhu1,
+          suhu2: suhu2,
+          kelembaban1: kelembaban1,
+          kelembaban2: kelembaban2,
+          waterLevel: waterLevel,
+          cahaya: cahaya,
+        ),
+        hasSensorData: true,
+        // Pertahankan status koneksi backend jika isOnline tidak ditentukan eksplisit
+        isOnline: isOnline ?? existing.isOnline,
+        connectionStatus: existing.connectionStatus,
+        lastSeenAt: existing.lastSeenAt,
+      );
+      notifyListeners();
+    }
+  }
+
+  List<ChamberItem> _backendChambers = [];
+
+  /// Daftar lengkap chamber dari backend (termasuk status aktif/nonaktif dan koneksi)
+  List<ChamberItem> get backendChambers =>
+      List.unmodifiable(_backendChambers);
+
+  /// Sinkronisasi daftar chamber dari REST API NestJS ke controller.
+  /// Hanya chamber aktif yang dimasukkan ke daftar kontrol (rule 8).
+  /// Status online/offline/unknown/inactive ditentukan murni oleh backend.
+  Future<ApiResult<List<ChamberItem>>> syncChambersWithBackend({
+    bool includeInactive = true,
+  }) async {
+    // Concurrency guard: hindari request bertumpuk jika panggilan sebelumnya masih berlangsung
+    if (_isSyncing) {
+      return ApiSuccess(_backendChambers);
+    }
+    _isSyncing = true;
+    _isLoadingChambers = true;
+
+    try {
+      final result = await _apiService.fetchChambers(
+        includeInactive: includeInactive,
+      );
+
+      if (result is ApiSuccess<List<ChamberItem>>) {
+        _syncError = null;
+        _backendChambers = result.data;
+        final activeChambers = result.data.where((c) => c.isActive).toList();
+        final serverKeys = activeChambers.map((c) => c.slaveKey).toSet();
+
+        // Update chamber yang ada atau tambahkan chamber baru
+        for (final chamber in activeChambers) {
+          final existing = _slaves[chamber.slaveKey];
+          final isOnline =
+              chamber.connectionStatus == ChamberConnectionStatus.online;
+          if (existing != null) {
+            _slaves[chamber.slaveKey] = existing.copyWith(
+              displayName: chamber.displayName,
+              connectionStatus: chamber.connectionStatus.name,
+              lastSeenAt: chamber.lastSeenAt,
+              isOnline: isOnline,
+            );
+          } else {
+            // Chamber baru dari database
+            _slaves[chamber.slaveKey] = ChamberSlaveData(
+              slaveKey: chamber.slaveKey,
+              displayName: chamber.displayName,
+              sensor: const SlaveSensorData(
+                suhu1: 0.0,
+                suhu2: 0.0,
+                kelembaban1: 0.0,
+                kelembaban2: 0.0,
+                waterLevel: 0,
+                cahaya: 0,
+              ),
+              actuator: const SlaveActuatorData(
+                mistMaker: false,
+                blower: false,
+                intakeFan: 0,
+                exhaustFan: 0,
+                lampu: false,
+              ),
+              isOnline: isOnline,
+              connectionStatus: chamber.connectionStatus.name,
+              lastSeenAt: chamber.lastSeenAt,
+              hasSensorData: false,
+            );
+          }
+        }
+
+        // Hapus slave lokal yang dinonaktifkan di database
+        _slaves.removeWhere((key, _) => !serverKeys.contains(key));
+
+        // Jika selected slave tidak lagi valid, beralih ke slave pertama yang ada
+        if (!_slaves.containsKey(_selectedSlaveKey)) {
+          if (_slaves.isNotEmpty) {
+            _selectedSlaveKey = _slaves.keys.first;
+          }
+        }
+
+        _persistConfigurations();
+        notifyListeners();
+      } else if (result is ApiFailure<List<ChamberItem>>) {
+        _syncError = result.message;
+        notifyListeners();
+      }
+
+      return result;
+    } finally {
+      _isSyncing = false;
+      _isLoadingChambers = false;
+    }
+  }
+
+  /// Menambah chamber baru via REST API NestJS
+  Future<ApiResult<ChamberItem>> createChamberViaApi({
+    required String slaveKey,
+    required String displayName,
+  }) async {
+    final result = await _apiService.createChamber(
+      slaveKey: slaveKey,
+      displayName: displayName,
+      isActive: true,
+    );
+
+    if (result is ApiSuccess<ChamberItem>) {
+      // Muat ulang daftar chamber dari server setelah berhasil
+      await syncChambersWithBackend();
+    }
+
+    return result;
+  }
+
+  /// Mengubah display name chamber via REST API NestJS
+  Future<ApiResult<ChamberItem>> renameChamberViaApi(
+    String slaveKey,
+    String newDisplayName,
+  ) async {
+    final result = await _apiService.updateChamber(
+      slaveKey,
+      displayName: newDisplayName,
+    );
+
+    if (result is ApiSuccess<ChamberItem>) {
+      await syncChambersWithBackend();
+    }
+
+    return result;
+  }
+
+  /// Menonaktifkan chamber (soft delete) via REST API NestJS
+  Future<ApiResult<ChamberItem>> deactivateChamberViaApi(
+    String slaveKey,
+  ) async {
+    if (_slaves.length <= 1) {
+      return const ApiFailure(
+        message: 'Sistem membutuhkan minimal 1 Chamber yang aktif.',
+        statusCode: 400,
+      );
+    }
+
+    final result = await _apiService.deactivateChamber(slaveKey);
+
+    if (result is ApiSuccess<ChamberItem>) {
+      await syncChambersWithBackend();
+    }
+
+    return result;
+  }
+
   /// Reset ke state default
   void resetToDefault() {
+    stopPeriodicSync();
     InMemorySlaveConfigurationRepository.resetToDefault();
     _initSlaves();
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    stopPeriodicSync();
+    super.dispose();
   }
 }
