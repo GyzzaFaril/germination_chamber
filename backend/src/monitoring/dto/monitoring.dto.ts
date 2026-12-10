@@ -51,27 +51,37 @@ export function normalizeRange(rawRange?: string): HistoryRange {
 
 export interface LatestTelemetryDto {
   slaveKey: string;
-  suhu1: number;
-  suhu2: number;
-  suhuAvg: number;
-  kelembaban1: number;
-  kelembaban2: number;
-  kelembabanAvg: number;
-  cahayaRawClear: number;
-  waterLevel: number;
+  suhu1: number | null;
+  suhu2: number | null;
+  suhuAvg: number | null;
+  kelembaban1: number | null;
+  kelembaban2: number | null;
+  kelembabanAvg: number | null;
+  cahayaRawClear: number | null;
+  waterLevel: number | null;
+  // Schema v2 hardware fields
+  lightLux?: number | null;
+  soilMoistureRaw?: number | null;
+  soilMoisturePercent?: number | null;
+  aht20Valid?: boolean | null;
+  bh1750Valid?: boolean | null;
+  soilValid?: boolean | null;
+  schemaVersion?: number;
   recordedAt: string;
 }
 
 export interface TelemetryPointDto {
   timestamp: string;
-  suhu1: number;
-  suhu2: number;
-  suhuAvg: number;
-  kelembaban1: number;
-  kelembaban2: number;
-  kelembabanAvg: number;
-  cahayaRawClear: number;
-  waterLevel: number;
+  suhu1: number | null;
+  suhu2: number | null;
+  suhuAvg: number | null;
+  kelembaban1: number | null;
+  kelembaban2: number | null;
+  kelembabanAvg: number | null;
+  cahayaRawClear: number | null;
+  lightLux: number | null;
+  soilMoistureRaw: number | null;
+  waterLevel: number | null;
   sampleCount: number;
 }
 
@@ -124,13 +134,20 @@ export interface SpectralHistoryDto {
 export interface TelemetryReadingRowDto {
   id: number;
   slaveKey: string;
-  suhu1: number;
-  suhu2: number;
-  suhuAvg: number;
-  kelembaban1: number;
-  kelembaban2: number;
-  kelembabanAvg: number;
-  cahayaRawClear: number;
-  waterLevel: number;
+  suhu1: number | null;
+  suhu2: number | null;
+  suhuAvg: number | null;
+  kelembaban1: number | null;
+  kelembaban2: number | null;
+  kelembabanAvg: number | null;
+  cahayaRawClear: number | null;
+  waterLevel: number | null;
+  lightLux?: number | null;
+  soilMoistureRaw?: number | null;
+  soilMoisturePercent?: number | null;
+  aht20Valid?: boolean | null;
+  bh1750Valid?: boolean | null;
+  soilValid?: boolean | null;
+  schemaVersion?: number;
   recordedAt: string;
 }

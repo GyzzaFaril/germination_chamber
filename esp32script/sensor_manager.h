@@ -8,520 +8,349 @@
 #include <cstring>
 #include "auto_evaluator.h"
 
+#if defined(ARDUINO)
+#include <Wire.h>
+#include <Adafruit_AHTX0.h>
+#include <BH1750.h>
+#endif
+
 // =====================================================
 // ENUMERASI SUMBER DATA SENSOR
 // =====================================================
-// Digunakan untuk membedakan data simulasi dan data fisik
-// secara tegas agar data simulasi tidak disalahartikan.
 enum SensorDataSource : uint8_t {
-  SENSOR_SOURCE_SIMULATED = 0, // Data dihasilkan dari generator matematis/simulasi
-  SENSOR_SOURCE_PHYSICAL  = 1  // Data dibaca dari sensor perangkat keras nyata
+  SENSOR_SOURCE_SIMULATED = 0, // Data dihasilkan dari simulasi/pengujian software
+  SENSOR_SOURCE_PHYSICAL  = 1  // Data dibaca dari sensor fisik nyata (AHT20, BH1750, Soil V1.2)
 };
 
 // =====================================================
 // ENUMERASI KODE KESALAHAN SENSOR
 // =====================================================
 enum SensorErrorCode : uint8_t {
-  SENSOR_ERR_NONE                = 0, // Normal, tidak ada kesalahan
-  SENSOR_ERR_UNVERIFIED_HARDWARE = 1, // Hardware fisik belum diverifikasi (safety guard)
-  SENSOR_ERR_DISCONNECTED        = 2, // Sensor tidak terdeteksi pada bus / probe lepas
-  SENSOR_ERR_I2C_BUS             = 3, // Terjadi kegagalan komunikasi I2C (NACK/timeout)
-  SENSOR_ERR_OUT_OF_RANGE        = 4, // Nilai pengukuran di luar rentang fisik masuk akal
-  SENSOR_ERR_CRC_FAIL            = 5, // Checksum data sensor tidak cocok (korupsi data)
-  SENSOR_ERR_DEVIATION_HIGH      = 6, // Deviasi antara dua sensor redundan melebihi toleransi
-  SENSOR_ERR_STALE               = 7, // Data tidak diperbarui melebihi batas waktu (kedaluwarsa)
-  SENSOR_ERR_INVALID_MATH        = 8  // Nilai pembacaan berupa NaN atau tak hingga
+  SENSOR_ERR_NONE                = 0,
+  SENSOR_ERR_UNVERIFIED_HARDWARE = 1,
+  SENSOR_ERR_DISCONNECTED        = 2,
+  SENSOR_ERR_I2C_BUS             = 3,
+  SENSOR_ERR_OUT_OF_RANGE        = 4,
+  SENSOR_ERR_STALE               = 5,
+  SENSOR_ERR_INVALID_MATH        = 6
 };
 
 // =====================================================
-// STRUKTUR DATA PEMBACAAN SATUAN (SINGLE CHANNEL)
+// STRUKTUR PEMBACAAN SENSOR PROTOTYPE AKTUAL
 // =====================================================
 struct SingleSensorReading {
-  float value;                 // Nilai fisik hasil pengukuran
-  bool isValid;                // Status keabsahan pembacaan
-  SensorErrorCode errorCode;   // Kode kesalahan spesifik channel ini
+  float value;
+  bool isValid;
+  SensorErrorCode errorCode;
 };
 
-// =====================================================
-// STRUKTUR DATA SPEKTRAL AS7341 (10 KANAL)
-// =====================================================
-struct SpectralReading {
-  uint16_t f1_415nm;           // Violet (415 nm)
-  uint16_t f2_445nm;           // Deep Blue (445 nm)
-  uint16_t f3_480nm;           // Blue (480 nm)
-  uint16_t f4_515nm;           // Cyan (515 nm)
-  uint16_t f5_555nm;           // Green (555 nm)
-  uint16_t f6_590nm;           // Yellow (590 nm)
-  uint16_t f7_630nm;           // Orange (630 nm)
-  uint16_t f8_680nm;           // Red (680 nm)
-  uint16_t clearChannel;       // Broad-spectrum Clear ADC raw count
-  uint16_t nirChannel;         // Near-Infrared (NIR) ADC raw count
-  bool isValid;                // Validitas spektral
-  SensorErrorCode errorCode;   // Kode kesalahan spektral
+struct SoilMoistureReading {
+  int rawAdc;              // 12-bit ADC ESP32 (0 - 4095)
+  float percent;           // 0.0 - 100.0 jika terkalibrasi; NAN jika uncalibrated
+  bool isValid;            // Validitas pembacaan pin ADC
+  bool isCalibrated;       // False sampai kalibrasi kering/basah ditetapkan
+  SensorErrorCode errorCode;
 };
 
-// =====================================================
-// STRUKTUR DATA LENGKAP TELEMETRI SENSOR BILIK
-// =====================================================
+struct LightLuxReading {
+  float lux;               // BH1750 Illuminance (lux, mendukung desimal misal 1.67)
+  bool isValid;
+  SensorErrorCode errorCode;
+};
+
 struct ChamberSensorPackage {
-  // Dual SHT31 (Titik 1 dan Titik 2 untuk redundansi mikroklimat)
-  SingleSensorReading temp1;         // Suhu Titik 1 (°C)
-  SingleSensorReading temp2;         // Suhu Titik 2 (°C)
-  SingleSensorReading humidity1;     // Kelembapan Titik 1 (% RH)
-  SingleSensorReading humidity2;     // Kelembapan Titik 2 (% RH)
-
-  // Nilai agregat (rata-rata terhitung jika kedua sensor valid)
-  float tempAvg;                     // Suhu rata-rata bilik (°C)
-  float humidityAvg;                 // Kelembapan rata-rata bilik (% RH)
-
-  // Sensor Level Air Reservoir (0 - 100%)
-  SingleSensorReading waterLevel;
-
-  // Sensor Spektral AS7341 (10 kanal)
-  SpectralReading spectral;
-
-  // Metadata paket pembacaan
-  SensorDataSource dataSource;       // SENSOR_SOURCE_SIMULATED atau SENSOR_SOURCE_PHYSICAL
-  bool isValid;                      // Validitas menyeluruh paket data
-  SensorErrorCode overallError;      // Status error kumulatif
-  uint32_t timestampMs;              // Waktu pembacaan lokal (millis)
+  SensorDataSource dataSource;
+  SingleSensorReading temperature;  // AHT20 Suhu (°C)
+  SingleSensorReading humidity;     // AHT20 Kelembapan (% RH)
+  LightLuxReading light;            // BH1750 Illuminance (lux)
+  SoilMoistureReading soilMoisture; // Capacitive Soil Moisture V1.2 (GPIO 34)
+  uint32_t timestampMs;
+  bool aht20Valid;                  // temperature.isValid && humidity.isValid
+  bool bh1750Valid;                 // light.isValid
+  bool soilValid;                   // soilMoisture.isValid
+  SensorErrorCode overallError;
 };
 
 // =====================================================
-// KONFIGURASI HARDWARE SENSOR FISIK (ADAPTER INTERFACE)
+// KONFIGURASI HARDWARE SENSOR (PROTOTYPE AKTUAL)
 // =====================================================
-enum WaterLevelSensorType : uint8_t {
-  WATER_SENSOR_UNCONFIGURED          = 0, // Belum dikonfirmasi pengguna
-  WATER_SENSOR_FLOAT_SWITCH_DIGITAL  = 1, // Pelampung digital (NO / NC)
-  WATER_SENSOR_RESISTIVE_ANALOG      = 2, // Sensor resistif analog (PCB trace)
-  WATER_SENSOR_CAPACITIVE_ANALOG     = 3  // Sensor kapasitif analog non-korosif
-};
-
 struct HardwareSensorConfig {
-  bool isHardwareConfigVerified;   // Wajib diverifikasi sebelum mengizinkan pembacaan fisik
-  int i2cSdaPin;                   // Default: -1 (Belum diverifikasi)
-  int i2cSclPin;                   // Default: -1 (Belum diverifikasi)
-  uint32_t i2cClockHz;             // Default: 100000 (100 kHz)
-  uint8_t sht31Addr1;              // Default: 0x44 (Titik 1)
-  uint8_t sht31Addr2;              // Default: 0x45 (Titik 2)
-  uint8_t as7341Addr;              // Default: 0x39 (Spektral AS7341)
-  int waterLevelPin;               // Default: -1 (Wajib ADC1 jika analog)
-  WaterLevelSensorType waterType;  // Tipe sensor air
+  bool isHardwareConfigVerified;
+  int8_t i2cSdaPin;              // GPIO 21
+  int8_t i2cSclPin;              // GPIO 22
+  uint32_t i2cClockHz;           // 100000 Hz
+  uint8_t aht20Addr;             // 0x38
+  uint8_t bh1750Addr;            // 0x23
+  int8_t soilMoisturePin;        // GPIO 34 (ADC1, Wi-Fi safe)
+  bool soilCalibrationEnabled;   // Default false (uncalibrated)
+  int soilDryAdc;                // Referensi ADC kering (misal 3200)
+  int soilWetAdc;                // Referensi ADC basah (misal 1300)
 };
 
 inline HardwareSensorConfig getDefaultHardwareSensorConfig() {
   HardwareSensorConfig cfg;
-  cfg.isHardwareConfigVerified = false; // SAFETY GUARD: Default tidak aktif sampai dikonfirmasi
+  cfg.isHardwareConfigVerified = false;
   cfg.i2cSdaPin = -1;
   cfg.i2cSclPin = -1;
-  cfg.i2cClockHz = 100000;
-  cfg.sht31Addr1 = 0x44;
-  cfg.sht31Addr2 = 0x45;
-  cfg.as7341Addr = 0x39;
-  cfg.waterLevelPin = -1;
-  cfg.waterType = WATER_SENSOR_UNCONFIGURED;
+  cfg.i2cClockHz = 100000U;
+  cfg.aht20Addr = 0x38;
+  cfg.bh1750Addr = 0x23;
+  cfg.soilMoisturePin = -1;
+  cfg.soilCalibrationEnabled = false;
+  cfg.soilDryAdc = 3200;
+  cfg.soilWetAdc = 1300;
   return cfg;
 }
 
-// Pemeriksaan keamanan pin ADC (hanya blok ADC1 GPIO 32-39 yang aman dengan Wi-Fi aktif)
-inline bool isSafeAdcPin(int pin) {
+// =====================================================
+// HELPER NAMA ENUM
+// =====================================================
+inline const char* getSensorDataSourceName(SensorDataSource src) {
+  return (src == SENSOR_SOURCE_PHYSICAL) ? "PHYSICAL" : "SIMULATED";
+}
+
+inline const char* getSensorErrorCodeName(SensorErrorCode err) {
+  switch (err) {
+    case SENSOR_ERR_NONE:                return "NONE";
+    case SENSOR_ERR_UNVERIFIED_HARDWARE: return "UNVERIFIED_HARDWARE";
+    case SENSOR_ERR_DISCONNECTED:        return "DISCONNECTED";
+    case SENSOR_ERR_I2C_BUS:             return "I2C_BUS_ERROR";
+    case SENSOR_ERR_OUT_OF_RANGE:        return "OUT_OF_RANGE";
+    case SENSOR_ERR_STALE:               return "STALE";
+    case SENSOR_ERR_INVALID_MATH:        return "INVALID_MATH";
+    default:                             return "UNKNOWN";
+  }
+}
+
+// =====================================================
+// SAFETY GUARD PIN ADC1 ESP32 (WIFI SAFE)
+// =====================================================
+inline bool isSafeAdcPin(int8_t pin) {
   return (pin == 32 || pin == 33 || pin == 34 || pin == 35 || pin == 36 || pin == 39);
 }
 
 // =====================================================
-// SENSIRION SHT31 PROTOCOL & CRC-8 CHECKSUM
-// Polynomial: 0x31 (x^8 + x^5 + x^4 + 1), Init: 0xFF
+// VALIDASI PEMBACAAN INDIVIDUAL
 // =====================================================
-inline uint8_t calculateSensirionCRC8(const uint8_t* data, size_t len) {
-  uint8_t crc = 0xFF;
-  for (size_t i = 0; i < len; i++) {
-    crc ^= data[i];
-    for (uint8_t bit = 8; bit > 0; --bit) {
-      if (crc & 0x80) {
-        crc = (crc << 1) ^ 0x31;
-      } else {
-        crc = (crc << 1);
-      }
-    }
+inline bool validateTemperatureReading(float rawTemp, SingleSensorReading& out) {
+  if (std::isnan(rawTemp) || std::isinf(rawTemp)) {
+    out.value = NAN;
+    out.isValid = false;
+    out.errorCode = SENSOR_ERR_INVALID_MATH;
+    return false;
   }
-  return crc;
+  if (rawTemp < 0.0f || rawTemp > 60.0f) {
+    out.value = NAN;
+    out.isValid = false;
+    out.errorCode = SENSOR_ERR_OUT_OF_RANGE;
+    return false;
+  }
+  out.value = std::round(rawTemp * 10.0f) / 10.0f;
+  out.isValid = true;
+  out.errorCode = SENSOR_ERR_NONE;
+  return true;
 }
 
-inline bool parseSHT31RawBytes(
-    const uint8_t raw6[6],
-    float& outTemp,
-    float& outHumidity,
-    SensorErrorCode& outError
-) {
-  // Verifikasi CRC-8 suhu (bytes 0, 1 dengan byte 2)
-  if (calculateSensirionCRC8(&raw6[0], 2) != raw6[2]) {
-    outError = SENSOR_ERR_CRC_FAIL;
+inline bool validateHumidityReading(float rawHum, SingleSensorReading& out) {
+  if (std::isnan(rawHum) || std::isinf(rawHum)) {
+    out.value = NAN;
+    out.isValid = false;
+    out.errorCode = SENSOR_ERR_INVALID_MATH;
     return false;
   }
-  // Verifikasi CRC-8 kelembapan (bytes 3, 4 dengan byte 5)
-  if (calculateSensirionCRC8(&raw6[3], 2) != raw6[5]) {
-    outError = SENSOR_ERR_CRC_FAIL;
+  if (rawHum < 0.0f || rawHum > 100.0f) {
+    out.value = NAN;
+    out.isValid = false;
+    out.errorCode = SENSOR_ERR_OUT_OF_RANGE;
+    return false;
+  }
+  out.value = std::round(rawHum * 10.0f) / 10.0f;
+  out.isValid = true;
+  out.errorCode = SENSOR_ERR_NONE;
+  return true;
+}
+
+inline bool validateLightLuxReading(float rawLux, LightLuxReading& out) {
+  if (std::isnan(rawLux) || std::isinf(rawLux)) {
+    out.lux = NAN;
+    out.isValid = false;
+    out.errorCode = SENSOR_ERR_INVALID_MATH;
+    return false;
+  }
+  if (rawLux < 0.0f || rawLux > 120000.0f) {
+    out.lux = NAN;
+    out.isValid = false;
+    out.errorCode = SENSOR_ERR_OUT_OF_RANGE;
+    return false;
+  }
+  // Presisi 2 angka di belakang koma (misal 1.67 lux)
+  out.lux = std::round(rawLux * 100.0f) / 100.0f;
+  out.isValid = true;
+  out.errorCode = SENSOR_ERR_NONE;
+  return true;
+}
+
+inline bool validateSoilMoistureReading(
+    int rawAdc,
+    bool calibrationEnabled,
+    int dryAdc,
+    int wetAdc,
+    SoilMoistureReading& out) {
+  if (rawAdc < 0 || rawAdc > 4095) {
+    out.rawAdc = -1;
+    out.percent = NAN;
+    out.isValid = false;
+    out.isCalibrated = false;
+    out.errorCode = SENSOR_ERR_OUT_OF_RANGE;
     return false;
   }
 
-  uint16_t rawT = ((uint16_t)raw6[0] << 8) | raw6[1];
-  uint16_t rawH = ((uint16_t)raw6[3] << 8) | raw6[4];
+  out.rawAdc = rawAdc;
+  out.isValid = true;
+  out.errorCode = SENSOR_ERR_NONE;
 
-  // Rumus datasheet Sensirion SHT31:
-  // T = -45 + 175 * (rawT / 65535)
-  // RH = 100 * (rawH / 65535)
-  outTemp = -45.0f + 175.0f * ((float)rawT / 65535.0f);
-  outHumidity = 100.0f * ((float)rawH / 65535.0f);
-
-  if (outHumidity < 0.0f) outHumidity = 0.0f;
-  if (outHumidity > 100.0f) outHumidity = 100.0f;
-
-  outError = SENSOR_ERR_NONE;
+  if (calibrationEnabled && dryAdc != wetAdc) {
+    float pct = (float)(dryAdc - rawAdc) * 100.0f / (float)(dryAdc - wetAdc);
+    if (pct < 0.0f) pct = 0.0f;
+    if (pct > 100.0f) pct = 100.0f;
+    out.percent = std::round(pct * 10.0f) / 10.0f;
+    out.isCalibrated = true;
+  } else {
+    out.percent = NAN;
+    out.isCalibrated = false;
+  }
   return true;
 }
 
 // =====================================================
-// AMS AS7341 SPECTRAL CHANNEL PARSER
-// 10 channel: F1..F8, Clear, NIR (16-bit raw counts)
+// GENERATOR SIMULASI (DRY-RUN / SOFTWARE TESTING)
 // =====================================================
-inline bool parseAS7341RawChannels(
-    const uint16_t raw10[10],
-    SpectralReading& outSpectral,
-    SensorErrorCode& outError
-) {
-  outSpectral.f1_415nm = raw10[0];
-  outSpectral.f2_445nm = raw10[1];
-  outSpectral.f3_480nm = raw10[2];
-  outSpectral.f4_515nm = raw10[3];
-  outSpectral.f5_555nm = raw10[4];
-  outSpectral.f6_590nm = raw10[5];
-  outSpectral.f7_630nm = raw10[6];
-  outSpectral.f8_680nm = raw10[7];
-  outSpectral.clearChannel = raw10[8];
-  outSpectral.nirChannel = raw10[9];
-  outSpectral.isValid = true;
-  outSpectral.errorCode = SENSOR_ERR_NONE;
-
-  outError = SENSOR_ERR_NONE;
-  return true;
-}
-
-// =====================================================
-// KONFIGURASI TOLERANSI & BATAS FISIK SENSOR
-// =====================================================
-namespace SensorConstants {
-  // Rentang fisik suhu wajar di dalam ruang perkecambahan (°C)
-  constexpr float MIN_VALID_TEMP = 0.0f;
-  constexpr float MAX_VALID_TEMP = 60.0f;
-
-  // Rentang fisik kelembapan relatif wajar (% RH)
-  constexpr float MIN_VALID_HUMIDITY = 5.0f;
-  constexpr float MAX_VALID_HUMIDITY = 100.0f;
-
-  // Rentang level air tangki (%)
-  constexpr float MIN_VALID_WATER = 0.0f;
-  constexpr float MAX_VALID_WATER = 100.0f;
-
-  // Batas toleransi deviasi antar dua sensor SHT31 sebelum memicu warning
-  constexpr float MAX_TEMP_DEVIATION_C = 5.0f;   // Maksimal beda 5°C antara sensor 1 & 2
-  constexpr float MAX_HUMIDITY_DEVIATION_RH = 15.0f; // Maksimal beda 15% RH antara sensor 1 & 2
-
-  // Batas waktu kadaluwarsa data lokal (ms)
-  constexpr uint32_t MAX_SENSOR_STALE_MS = 30000;
-}
-
-// =====================================================
-// HELPER NAMA STATUS & ERROR
-// =====================================================
-inline const char* getSensorDataSourceName(SensorDataSource source) {
-  switch (source) {
-    case SENSOR_SOURCE_SIMULATED: return "SIMULATED";
-    case SENSOR_SOURCE_PHYSICAL:  return "PHYSICAL";
-    default:                      return "UNKNOWN";
-  }
-}
-
-inline const char* getSensorErrorCodeName(SensorErrorCode code) {
-  switch (code) {
-    case SENSOR_ERR_NONE:                return "ERR_NONE";
-    case SENSOR_ERR_UNVERIFIED_HARDWARE: return "ERR_UNVERIFIED_HARDWARE";
-    case SENSOR_ERR_DISCONNECTED:        return "ERR_DISCONNECTED";
-    case SENSOR_ERR_I2C_BUS:             return "ERR_I2C_BUS";
-    case SENSOR_ERR_OUT_OF_RANGE:        return "ERR_OUT_OF_RANGE";
-    case SENSOR_ERR_CRC_FAIL:            return "ERR_CRC_FAIL";
-    case SENSOR_ERR_DEVIATION_HIGH:      return "ERR_DEVIATION_HIGH";
-    case SENSOR_ERR_STALE:               return "ERR_STALE";
-    case SENSOR_ERR_INVALID_MATH:        return "ERR_INVALID_MATH";
-    default:                             return "ERR_UNKNOWN";
-  }
-}
-
-// =====================================================
-// VALIDASI MATEMATIKA & FISIK PEMBACAAN
-// =====================================================
-inline bool isReadingFinite(float val) {
-  return !std::isnan(val) && !std::isinf(val);
-}
-
-inline bool validateTemperatureReading(float val, SingleSensorReading& reading) {
-  if (!isReadingFinite(val)) {
-    reading.value = 0.0f;
-    reading.isValid = false;
-    reading.errorCode = SENSOR_ERR_INVALID_MATH;
-    return false;
-  }
-  if (val < SensorConstants::MIN_VALID_TEMP || val > SensorConstants::MAX_VALID_TEMP) {
-    reading.value = val;
-    reading.isValid = false;
-    reading.errorCode = SENSOR_ERR_OUT_OF_RANGE;
-    return false;
-  }
-  reading.value = val;
-  reading.isValid = true;
-  reading.errorCode = SENSOR_ERR_NONE;
-  return true;
-}
-
-inline bool validateHumidityReading(float val, SingleSensorReading& reading) {
-  if (!isReadingFinite(val)) {
-    reading.value = 0.0f;
-    reading.isValid = false;
-    reading.errorCode = SENSOR_ERR_INVALID_MATH;
-    return false;
-  }
-  if (val < SensorConstants::MIN_VALID_HUMIDITY || val > SensorConstants::MAX_VALID_HUMIDITY) {
-    reading.value = val;
-    reading.isValid = false;
-    reading.errorCode = SENSOR_ERR_OUT_OF_RANGE;
-    return false;
-  }
-  reading.value = val;
-  reading.isValid = true;
-  reading.errorCode = SENSOR_ERR_NONE;
-  return true;
-}
-
-inline bool validateWaterLevelReading(float val, SingleSensorReading& reading) {
-  if (!isReadingFinite(val)) {
-    reading.value = 0.0f;
-    reading.isValid = false;
-    reading.errorCode = SENSOR_ERR_INVALID_MATH;
-    return false;
-  }
-  if (val < SensorConstants::MIN_VALID_WATER || val > SensorConstants::MAX_VALID_WATER) {
-    reading.value = val;
-    reading.isValid = false;
-    reading.errorCode = SENSOR_ERR_OUT_OF_RANGE;
-    return false;
-  }
-  reading.value = val;
-  reading.isValid = true;
-  reading.errorCode = SENSOR_ERR_NONE;
-  return true;
-}
-
-// =====================================================
-// GENERATOR SIMULASI DETERMINISTIK / MOCK SENSOR
-// =====================================================
-// Digunakan untuk pengujian otomatis dan dry-run aman
 inline ChamberSensorPackage generateSimulatedReading(
-    float t1, float t2,
-    float h1, float h2,
-    int water,
-    uint32_t timestampMs,
-    const SpectralReading* optionalSpectral = nullptr
-) {
+    float rawTemp,
+    float rawHum,
+    float rawLux,
+    int rawSoilAdc,
+    uint32_t currentMillis,
+    bool soilCalibrated = false,
+    int dryAdc = 3200,
+    int wetAdc = 1300) {
   ChamberSensorPackage pkg;
   pkg.dataSource = SENSOR_SOURCE_SIMULATED;
-  pkg.timestampMs = timestampMs;
-  pkg.overallError = SENSOR_ERR_NONE;
+  pkg.timestampMs = currentMillis;
 
-  // Validasi kanal suhu
-  bool t1Ok = validateTemperatureReading(t1, pkg.temp1);
-  bool t2Ok = validateTemperatureReading(t2, pkg.temp2);
+  validateTemperatureReading(rawTemp, pkg.temperature);
+  validateHumidityReading(rawHum, pkg.humidity);
+  validateLightLuxReading(rawLux, pkg.light);
+  validateSoilMoistureReading(rawSoilAdc, soilCalibrated, dryAdc, wetAdc, pkg.soilMoisture);
 
-  // Validasi kanal kelembapan
-  bool h1Ok = validateHumidityReading(h1, pkg.humidity1);
-  bool h2Ok = validateHumidityReading(h2, pkg.humidity2);
+  pkg.aht20Valid  = pkg.temperature.isValid && pkg.humidity.isValid;
+  pkg.bh1750Valid = pkg.light.isValid;
+  pkg.soilValid   = pkg.soilMoisture.isValid;
 
-  // Validasi level air
-  bool waterOk = validateWaterLevelReading((float)water, pkg.waterLevel);
-
-  // Periksa deviasi suhu antara dual sensor
-  if (t1Ok && t2Ok) {
-    float diff = std::fabs(t1 - t2);
-    if (diff > SensorConstants::MAX_TEMP_DEVIATION_C) {
-      pkg.temp1.errorCode = SENSOR_ERR_DEVIATION_HIGH;
-      pkg.temp2.errorCode = SENSOR_ERR_DEVIATION_HIGH;
-      pkg.overallError = SENSOR_ERR_DEVIATION_HIGH;
-    }
-    pkg.tempAvg = (t1 + t2) / 2.0f;
-  } else if (t1Ok) {
-    pkg.tempAvg = t1;
-  } else if (t2Ok) {
-    pkg.tempAvg = t2;
+  if (!pkg.aht20Valid) {
+    pkg.overallError = !pkg.temperature.isValid ? pkg.temperature.errorCode : pkg.humidity.errorCode;
   } else {
-    pkg.tempAvg = 0.0f;
-  }
-
-  // Periksa deviasi kelembapan antara dual sensor
-  if (h1Ok && h2Ok) {
-    float diff = std::fabs(h1 - h2);
-    if (diff > SensorConstants::MAX_HUMIDITY_DEVIATION_RH) {
-      pkg.humidity1.errorCode = SENSOR_ERR_DEVIATION_HIGH;
-      pkg.humidity2.errorCode = SENSOR_ERR_DEVIATION_HIGH;
-      pkg.overallError = SENSOR_ERR_DEVIATION_HIGH;
-    }
-    pkg.humidityAvg = (h1 + h2) / 2.0f;
-  } else if (h1Ok) {
-    pkg.humidityAvg = h1;
-  } else if (h2Ok) {
-    pkg.humidityAvg = h2;
-  } else {
-    pkg.humidityAvg = 0.0f;
-  }
-
-  // Spektral (Opsional atau default)
-  if (optionalSpectral != nullptr) {
-    pkg.spectral = *optionalSpectral;
-  } else {
-    pkg.spectral.f1_415nm = 1200;
-    pkg.spectral.f2_445nm = 2500;
-    pkg.spectral.f3_480nm = 3800;
-    pkg.spectral.f4_515nm = 5200;
-    pkg.spectral.f5_555nm = 7500;
-    pkg.spectral.f6_590nm = 6500;
-    pkg.spectral.f7_630nm = 5000;
-    pkg.spectral.f8_680nm = 3500;
-    pkg.spectral.clearChannel = 18000;
-    pkg.spectral.nirChannel = 1200;
-    pkg.spectral.isValid = true;
-    pkg.spectral.errorCode = SENSOR_ERR_NONE;
-  }
-
-  // Status validitas keseluruhan:
-  // Memerlukan minimal salah satu sensor suhu valid, salah satu sensor kelembapan valid, dan water valid
-  bool tempHasValid = (t1Ok || t2Ok);
-  bool humHasValid  = (h1Ok || h2Ok);
-  pkg.isValid = tempHasValid && humHasValid && waterOk;
-
-  if (!pkg.isValid && pkg.overallError == SENSOR_ERR_NONE) {
-    if (!tempHasValid || !humHasValid) {
-      pkg.overallError = SENSOR_ERR_OUT_OF_RANGE;
-    } else if (!waterOk) {
-      pkg.overallError = SENSOR_ERR_OUT_OF_RANGE;
-    }
+    pkg.overallError = SENSOR_ERR_NONE;
   }
 
   return pkg;
 }
 
 // =====================================================
-// ABSTRAKSI PEMBACAAN SENSOR FISIK (SAFETY GUARD)
+// PEMBACAAN SENSOR FISIK (AHT20, BH1750, SOIL MOISTURE V1.2)
+// Tidak pernah mengganti data invalid dengan angka 0 seolah valid!
 // =====================================================
-// PENTING: Fungsi ini menjaga agar firmware TIDAK melakukan
-// akses GPIO/I2C secara liar sebelum model dan pin terkonfirmasi.
-// Default mengembalikan safe-state: SENSOR_ERR_UNVERIFIED_HARDWARE.
 inline ChamberSensorPackage readPhysicalSensorsSafely(
     uint32_t currentMillis,
     const HardwareSensorConfig& hwCfg = getDefaultHardwareSensorConfig()
+#if defined(ARDUINO)
+    , Adafruit_AHTX0* aht20 = nullptr
+    , bool aht20Ready = false
+    , BH1750* bh1750 = nullptr
+    , bool bh1750Ready = false
+#endif
 ) {
   ChamberSensorPackage pkg;
   pkg.dataSource = SENSOR_SOURCE_PHYSICAL;
   pkg.timestampMs = currentMillis;
-  pkg.isValid = false;
+
+  // Inisialisasi default aman (invalid, bukan 0 seolah valid)
+  pkg.temperature = { NAN, false, SENSOR_ERR_DISCONNECTED };
+  pkg.humidity    = { NAN, false, SENSOR_ERR_DISCONNECTED };
+  pkg.light       = { NAN, false, SENSOR_ERR_DISCONNECTED };
+  pkg.soilMoisture = { -1, NAN, false, false, SENSOR_ERR_DISCONNECTED };
+  pkg.aht20Valid  = false;
+  pkg.bh1750Valid = false;
+  pkg.soilValid   = false;
+  pkg.overallError = SENSOR_ERR_DISCONNECTED;
 
   // SAFETY GUARD 1: Konfigurasi hardware belum diverifikasi
   if (!hwCfg.isHardwareConfigVerified || hwCfg.i2cSdaPin < 0 || hwCfg.i2cSclPin < 0) {
-    pkg.overallError = SENSOR_ERR_UNVERIFIED_HARDWARE;
-
-    pkg.temp1.value = 0.0f;
-    pkg.temp1.isValid = false;
-    pkg.temp1.errorCode = SENSOR_ERR_UNVERIFIED_HARDWARE;
-
-    pkg.temp2.value = 0.0f;
-    pkg.temp2.isValid = false;
-    pkg.temp2.errorCode = SENSOR_ERR_UNVERIFIED_HARDWARE;
-
-    pkg.humidity1.value = 0.0f;
-    pkg.humidity1.isValid = false;
-    pkg.humidity1.errorCode = SENSOR_ERR_UNVERIFIED_HARDWARE;
-
-    pkg.humidity2.value = 0.0f;
-    pkg.humidity2.isValid = false;
-    pkg.humidity2.errorCode = SENSOR_ERR_UNVERIFIED_HARDWARE;
-
-    pkg.waterLevel.value = 0.0f;
-    pkg.waterLevel.isValid = false;
-    pkg.waterLevel.errorCode = SENSOR_ERR_UNVERIFIED_HARDWARE;
-
-    pkg.tempAvg = 0.0f;
-    pkg.humidityAvg = 0.0f;
-
-    std::memset(&pkg.spectral, 0, sizeof(pkg.spectral));
-    pkg.spectral.isValid = false;
-    pkg.spectral.errorCode = SENSOR_ERR_UNVERIFIED_HARDWARE;
-
+    pkg.temperature.errorCode  = SENSOR_ERR_UNVERIFIED_HARDWARE;
+    pkg.humidity.errorCode     = SENSOR_ERR_UNVERIFIED_HARDWARE;
+    pkg.light.errorCode        = SENSOR_ERR_UNVERIFIED_HARDWARE;
+    pkg.soilMoisture.errorCode = SENSOR_ERR_UNVERIFIED_HARDWARE;
+    pkg.overallError           = SENSOR_ERR_UNVERIFIED_HARDWARE;
     return pkg;
   }
 
-  // SAFETY GUARD 2: Jika konfigurasi diverifikasi tetapi pin ADC sensor air tidak aman (ADC2 bentrok WiFi)
-  if (hwCfg.waterType == WATER_SENSOR_RESISTIVE_ANALOG || hwCfg.waterType == WATER_SENSOR_CAPACITIVE_ANALOG) {
-    if (!isSafeAdcPin(hwCfg.waterLevelPin)) {
-      pkg.overallError = SENSOR_ERR_OUT_OF_RANGE;
-      pkg.temp1.value = 0.0f;
-      pkg.temp1.isValid = false;
-      pkg.temp1.errorCode = SENSOR_ERR_UNVERIFIED_HARDWARE;
-      pkg.temp2.value = 0.0f;
-      pkg.temp2.isValid = false;
-      pkg.temp2.errorCode = SENSOR_ERR_UNVERIFIED_HARDWARE;
-      pkg.humidity1.value = 0.0f;
-      pkg.humidity1.isValid = false;
-      pkg.humidity1.errorCode = SENSOR_ERR_UNVERIFIED_HARDWARE;
-      pkg.humidity2.value = 0.0f;
-      pkg.humidity2.isValid = false;
-      pkg.humidity2.errorCode = SENSOR_ERR_UNVERIFIED_HARDWARE;
-      pkg.waterLevel.value = 0.0f;
-      pkg.waterLevel.isValid = false;
-      pkg.waterLevel.errorCode = SENSOR_ERR_OUT_OF_RANGE;
-      pkg.tempAvg = 0.0f;
-      pkg.humidityAvg = 0.0f;
-      std::memset(&pkg.spectral, 0, sizeof(pkg.spectral));
-      pkg.spectral.isValid = false;
-      pkg.spectral.errorCode = SENSOR_ERR_UNVERIFIED_HARDWARE;
-      return pkg;
-    }
+  // SAFETY GUARD 2: Pin ADC Soil Moisture harus berada di ADC1 (Wi-Fi safe)
+  if (hwCfg.soilMoisturePin >= 0 && !isSafeAdcPin(hwCfg.soilMoisturePin)) {
+    pkg.soilMoisture.errorCode = SENSOR_ERR_OUT_OF_RANGE;
+    pkg.overallError = SENSOR_ERR_OUT_OF_RANGE;
+    return pkg;
   }
 
-  // Pada lingkungan pengujian tanpa probe fisik terpasang di bus:
-  // Mengembalikan status DISCONNECTED secara deterministik
-  pkg.overallError = SENSOR_ERR_DISCONNECTED;
-  pkg.temp1.value = 0.0f;
-  pkg.temp1.isValid = false;
-  pkg.temp1.errorCode = SENSOR_ERR_DISCONNECTED;
+#if defined(ARDUINO)
+  // 1. AHT20 (Temperature & Relative Humidity)
+  if (aht20 != nullptr && aht20Ready) {
+    sensors_event_t humEvent, tempEvent;
+    if (aht20->getEvent(&humEvent, &tempEvent)) {
+      validateTemperatureReading(tempEvent.temperature, pkg.temperature);
+      validateHumidityReading(humEvent.relative_humidity, pkg.humidity);
+    } else {
+      pkg.temperature = { NAN, false, SENSOR_ERR_I2C_BUS };
+      pkg.humidity    = { NAN, false, SENSOR_ERR_I2C_BUS };
+    }
+  } else {
+    pkg.temperature = { NAN, false, SENSOR_ERR_DISCONNECTED };
+    pkg.humidity    = { NAN, false, SENSOR_ERR_DISCONNECTED };
+  }
+  pkg.aht20Valid = pkg.temperature.isValid && pkg.humidity.isValid;
 
-  pkg.temp2.value = 0.0f;
-  pkg.temp2.isValid = false;
-  pkg.temp2.errorCode = SENSOR_ERR_DISCONNECTED;
+  // 2. BH1750 (Illuminance in Lux — monitoring only)
+  if (bh1750 != nullptr && bh1750Ready) {
+    float lux = bh1750->readLightLevel();
+    if (lux >= 0.0f) {
+      validateLightLuxReading(lux, pkg.light);
+    } else {
+      pkg.light = { NAN, false, SENSOR_ERR_I2C_BUS };
+    }
+  } else {
+    pkg.light = { NAN, false, SENSOR_ERR_DISCONNECTED };
+  }
+  pkg.bh1750Valid = pkg.light.isValid;
 
-  pkg.humidity1.value = 0.0f;
-  pkg.humidity1.isValid = false;
-  pkg.humidity1.errorCode = SENSOR_ERR_DISCONNECTED;
+  // 3. Soil Moisture Sensor V1.2 (GPIO 34 ADC1 — monitoring only)
+  if (hwCfg.soilMoisturePin >= 0 && isSafeAdcPin(hwCfg.soilMoisturePin)) {
+    int raw = analogRead(hwCfg.soilMoisturePin);
+    validateSoilMoistureReading(
+        raw,
+        hwCfg.soilCalibrationEnabled,
+        hwCfg.soilDryAdc,
+        hwCfg.soilWetAdc,
+        pkg.soilMoisture);
+  } else {
+    pkg.soilMoisture = { -1, NAN, false, false, SENSOR_ERR_DISCONNECTED };
+  }
+  pkg.soilValid = pkg.soilMoisture.isValid;
 
-  pkg.humidity2.value = 0.0f;
-  pkg.humidity2.isValid = false;
-  pkg.humidity2.errorCode = SENSOR_ERR_DISCONNECTED;
-
-  pkg.waterLevel.value = 0.0f;
-  pkg.waterLevel.isValid = false;
-  pkg.waterLevel.errorCode = SENSOR_ERR_DISCONNECTED;
-
-  pkg.tempAvg = 0.0f;
-  pkg.humidityAvg = 0.0f;
-
-  std::memset(&pkg.spectral, 0, sizeof(pkg.spectral));
-  pkg.spectral.isValid = false;
-  pkg.spectral.errorCode = SENSOR_ERR_DISCONNECTED;
+  if (!pkg.aht20Valid) {
+    pkg.overallError = !pkg.temperature.isValid ? pkg.temperature.errorCode : pkg.humidity.errorCode;
+  } else {
+    pkg.overallError = SENSOR_ERR_NONE;
+  }
+#endif
 
   return pkg;
 }
@@ -529,22 +358,18 @@ inline ChamberSensorPackage readPhysicalSensorsSafely(
 // =====================================================
 // BRIDGE KE AUTO EVALUATOR SNAPSHOT
 // =====================================================
-// Mengonversi ChamberSensorPackage ke AutoSensorSnapshot yang
-// dikonsumsi oleh evaluateAutoControl().
-// Memastikan evaluator AUTO HANYA menggunakan data yang valid dan segar.
-inline AutoSensorSnapshot bridgeToAutoSnapshot(
-    const ChamberSensorPackage& pkg,
-    uint32_t currentMillis
-) {
-  (void)currentMillis; // Parameter disediakan untuk ekstensi di masa mendatang
-  AutoSensorSnapshot snapshot;
-  snapshot.tempAvg = pkg.tempAvg;
-  snapshot.humidityAvg = pkg.humidityAvg;
-  snapshot.waterLevel = (int)std::round(pkg.waterLevel.value);
-  snapshot.timestampMs = pkg.timestampMs;
-  snapshot.isValid = pkg.isValid;
-
-  return snapshot;
+inline AutoSensorSnapshot bridgeToAutoSnapshot(const ChamberSensorPackage& pkg) {
+  AutoSensorSnapshot snap;
+  snap.temperature     = pkg.temperature.value;
+  snap.tempValid       = pkg.temperature.isValid;
+  snap.humidity        = pkg.humidity.value;
+  snap.humidityValid   = pkg.humidity.isValid;
+  snap.lightLux        = pkg.light.lux;
+  snap.lightValid      = pkg.light.isValid;
+  snap.soilMoistureRaw = pkg.soilMoisture.rawAdc;
+  snap.soilValid       = pkg.soilMoisture.isValid;
+  snap.timestampMs     = pkg.timestampMs;
+  return snap;
 }
 
 #endif // SENSOR_MANAGER_H

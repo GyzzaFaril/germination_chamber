@@ -7,6 +7,8 @@ class ActuatorCommandsModel {
   final String? modeSyncError;
   final DateTime? modeSyncRequestedAt;
   final String mistMakerMode;
+  final String ledHeaterMode;
+  final String fanMode;
   final bool mistMakerCommand;
   final String blowerMode;
   final bool blowerCommand;
@@ -19,6 +21,13 @@ class ActuatorCommandsModel {
   final bool lampu3Command;
   final bool lampu4Command;
   final bool lampu5Command;
+  // Schema v2 hardware fields
+  final bool ledHeaterCommand;
+  final bool? _explicitLedHeaterCommand;
+  final int fanSpeed;
+  final String? lastCommandId;
+  final String? lastCommandStatus;
+  final String? lastCommandError;
   final DateTime? updatedAt;
 
   const ActuatorCommandsModel({
@@ -29,6 +38,8 @@ class ActuatorCommandsModel {
     this.modeSyncError,
     this.modeSyncRequestedAt,
     required this.mistMakerMode,
+    String? ledHeaterMode,
+    String? fanMode,
     required this.mistMakerCommand,
     required this.blowerMode,
     required this.blowerCommand,
@@ -41,8 +52,17 @@ class ActuatorCommandsModel {
     required this.lampu3Command,
     required this.lampu4Command,
     required this.lampu5Command,
+    bool? ledHeaterCommand,
+    int? fanSpeed,
+    this.lastCommandId,
+    this.lastCommandStatus,
+    this.lastCommandError,
     this.updatedAt,
-  });
+  })  : ledHeaterMode = ledHeaterMode ?? operatingMode,
+        fanMode = fanMode ?? intakeFanMode,
+        _explicitLedHeaterCommand = ledHeaterCommand,
+        ledHeaterCommand = ledHeaterCommand ?? lampu1Command,
+        fanSpeed = fanSpeed ?? intakeFanSpeed;
 
   bool get lampCommand =>
       lampu1Command ||
@@ -50,6 +70,9 @@ class ActuatorCommandsModel {
       lampu3Command ||
       lampu4Command ||
       lampu5Command;
+
+  /// Mengutamakan field v2 `ledHeaterCommand` bila tersedia di payload REST, fallback ke legacy `lampCommand`
+  bool get resolvedLedHeaterCommand => _explicitLedHeaterCommand ?? lampCommand;
 
   factory ActuatorCommandsModel.fromJson(Map<String, dynamic> json) {
     return ActuatorCommandsModel(
@@ -62,6 +85,8 @@ class ActuatorCommandsModel {
           ? DateTime.tryParse(json['modeSyncRequestedAt'].toString())
           : null,
       mistMakerMode: json['mistMakerMode'] as String? ?? 'auto',
+      ledHeaterMode: json['ledHeaterMode'] as String?,
+      fanMode: json['fanMode'] as String?,
       mistMakerCommand: json['mistMakerCommand'] as bool? ?? false,
       blowerMode: json['blowerMode'] as String? ?? 'auto',
       blowerCommand: json['blowerCommand'] as bool? ?? false,
@@ -74,9 +99,57 @@ class ActuatorCommandsModel {
       lampu3Command: json['lampu3Command'] as bool? ?? false,
       lampu4Command: json['lampu4Command'] as bool? ?? false,
       lampu5Command: json['lampu5Command'] as bool? ?? false,
+      ledHeaterCommand: json['ledHeaterCommand'] as bool?,
+      fanSpeed: (json['fanSpeed'] as num?)?.toInt(),
+      lastCommandId: json['lastCommandId'] as String?,
+      lastCommandStatus: json['lastCommandStatus'] as String?,
+      lastCommandError: json['lastCommandError'] as String?,
       updatedAt: json['updatedAt'] != null
           ? DateTime.tryParse(json['updatedAt'].toString())
           : null,
+    );
+  }
+}
+
+/// Target aktuator yang dievaluasi oleh logika kontrol ESP32 (`feedback.requestedActuators`)
+/// Terpisah dari output fisik aktual (`ledHeaterState`, `mistMakerState`, `fanSpeed`) saat dry-run atau override.
+class RequestedActuatorsModel {
+  final bool? ledHeater;
+  final bool? mistMaker;
+  final int? fanSpeed;
+
+  const RequestedActuatorsModel({
+    this.ledHeater,
+    this.mistMaker,
+    this.fanSpeed,
+  });
+
+  factory RequestedActuatorsModel.fromJson(Map<String, dynamic> json) {
+    return RequestedActuatorsModel(
+      ledHeater: json['ledHeater'] as bool?,
+      mistMaker: json['mistMaker'] as bool?,
+      fanSpeed: (json['fanSpeed'] as num?)?.toInt(),
+    );
+  }
+}
+
+/// Mode independen masing-masing aktuator yang dilaporkan ESP32 (`feedback.actuatorModes`)
+class ReportedActuatorModesModel {
+  final String? mistMaker;
+  final String? ledHeater;
+  final String? fan;
+
+  const ReportedActuatorModesModel({
+    this.mistMaker,
+    this.ledHeater,
+    this.fan,
+  });
+
+  factory ReportedActuatorModesModel.fromJson(Map<String, dynamic> json) {
+    return ReportedActuatorModesModel(
+      mistMaker: (json['mistMaker'] as String?)?.trim().toUpperCase(),
+      ledHeater: (json['ledHeater'] as String?)?.trim().toUpperCase(),
+      fan: (json['fan'] as String?)?.trim().toUpperCase(),
     );
   }
 }
@@ -92,6 +165,17 @@ class ActuatorFeedbackModel {
   final bool lampu3State;
   final bool lampu4State;
   final bool lampu5State;
+  // Schema v2 hardware fields
+  final bool ledHeaterState;
+  final int fanSpeed;
+  final String? controllerMode;
+  final String? controllerState;
+  final bool safetyOverride;
+  final bool? physicalOutputsEnabled;
+  final RequestedActuatorsModel? requestedActuators;
+  final int? mistCooldownRemainingSec;
+  final int? mistOnElapsedSec;
+  final ReportedActuatorModesModel? actuatorModes;
   final DateTime? lastReported;
 
   const ActuatorFeedbackModel({
@@ -104,8 +188,19 @@ class ActuatorFeedbackModel {
     required this.lampu3State,
     required this.lampu4State,
     required this.lampu5State,
+    bool? ledHeaterState,
+    int? fanSpeed,
+    this.controllerMode,
+    this.controllerState,
+    this.safetyOverride = false,
+    this.physicalOutputsEnabled,
+    this.requestedActuators,
+    this.mistCooldownRemainingSec,
+    this.mistOnElapsedSec,
+    this.actuatorModes,
     this.lastReported,
-  });
+  })  : ledHeaterState = ledHeaterState ?? lampu1State,
+        fanSpeed = fanSpeed ?? intakeFanSpeed;
 
   bool get lampState =>
       lampu1State ||
@@ -125,6 +220,24 @@ class ActuatorFeedbackModel {
       lampu3State: json['lampu3State'] as bool? ?? false,
       lampu4State: json['lampu4State'] as bool? ?? false,
       lampu5State: json['lampu5State'] as bool? ?? false,
+      ledHeaterState: json['ledHeaterState'] as bool?,
+      fanSpeed: (json['fanSpeed'] as num?)?.toInt(),
+      controllerMode: json['controllerMode'] as String?,
+      controllerState: json['controllerState'] as String?,
+      safetyOverride: json['safetyOverride'] as bool? ?? false,
+      physicalOutputsEnabled: json['physicalOutputsEnabled'] as bool?,
+      requestedActuators: json['requestedActuators'] is Map<String, dynamic>
+          ? RequestedActuatorsModel.fromJson(
+              json['requestedActuators'] as Map<String, dynamic>,
+            )
+          : null,
+      mistCooldownRemainingSec: (json['mistCooldownRemainingSec'] as num?)?.toInt(),
+      mistOnElapsedSec: (json['mistOnElapsedSec'] as num?)?.toInt(),
+      actuatorModes: json['actuatorModes'] is Map<String, dynamic>
+          ? ReportedActuatorModesModel.fromJson(
+              json['actuatorModes'] as Map<String, dynamic>,
+            )
+          : null,
       lastReported: json['lastReported'] != null
           ? DateTime.tryParse(json['lastReported'].toString())
           : null,
@@ -159,11 +272,16 @@ class ActuatorsGetResponse {
 
 /// Request body untuk POST /api/chambers/:slaveKey/actuators
 class ActuatorCommandRequest {
+  /// Batas panjang maksimum command_id lintas layer (1..39 karakter)
+  static const int maxCommandIdLength = 39;
+
+  final String? commandId;
   final String? actuator;
   final dynamic value;
   final String? mode;
 
   const ActuatorCommandRequest({
+    this.commandId,
     this.actuator,
     this.value,
     this.mode,
@@ -171,6 +289,7 @@ class ActuatorCommandRequest {
 
   Map<String, dynamic> toJson() {
     final map = <String, dynamic>{};
+    if (commandId != null) map['command_id'] = commandId!.trim();
     if (actuator != null) map['actuator'] = actuator;
     if (value != null) map['value'] = value;
     if (mode != null) map['mode'] = mode;
@@ -183,6 +302,8 @@ class ActuatorPostResponse {
   final bool success;
   final String slaveKey;
   final bool published;
+  final String? commandId;
+  final String? commandStatus;
   final String message;
   final Map<String, dynamic>? mqttPayload;
   final ActuatorCommandsModel commands;
@@ -191,6 +312,8 @@ class ActuatorPostResponse {
     required this.success,
     required this.slaveKey,
     required this.published,
+    this.commandId,
+    this.commandStatus,
     required this.message,
     this.mqttPayload,
     required this.commands,
@@ -201,6 +324,8 @@ class ActuatorPostResponse {
       success: json['success'] as bool? ?? false,
       slaveKey: json['slaveKey'] as String? ?? '',
       published: json['published'] as bool? ?? false,
+      commandId: json['commandId'] as String?,
+      commandStatus: json['commandStatus'] as String?,
       message: json['message'] as String? ?? '',
       mqttPayload: json['mqttPayload'] as Map<String, dynamic>?,
       commands: ActuatorCommandsModel.fromJson(

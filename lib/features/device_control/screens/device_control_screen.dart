@@ -1,16 +1,15 @@
 import 'package:flutter/material.dart';
+import '../../../core/network/rest_screen_poller.dart';
 import '../../../core/responsive/responsive_context.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../devices/services/device_controller.dart';
 import '../../devices/widgets/device_selector.dart';
-import '../../sensor/services/telemetry_service.dart';
 import '../models/device_mode.dart';
 import '../services/device_control_controller.dart';
 import '../widgets/device_control_card.dart';
 import '../widgets/device_notice_card.dart';
 import '../widgets/operating_mode_selector.dart';
-import '../widgets/water_level_control_card.dart';
 
 /// Screen Kontrol Perangkat terintegrasi dengan backend NestJS dan DeviceControlController.
 /// Mengelola aktuator blower, mist maker, intake fan, exhaust fan, lampu, dan monitoring water level
@@ -23,6 +22,8 @@ class DeviceControlScreen extends StatefulWidget {
 }
 
 class _DeviceControlScreenState extends State<DeviceControlScreen> {
+  RestScreenPoller? _poller;
+
   @override
   void initState() {
     super.initState();
@@ -32,10 +33,22 @@ class _DeviceControlScreenState extends State<DeviceControlScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _loadActuators();
     });
+
+    _poller = RestScreenPoller(
+      interval: const Duration(seconds: 5),
+      isEnabled: () =>
+          mounted && DeviceControlController.instance.apiService != null,
+      onPoll: () async {
+        final slaveKey = DeviceController.instance.selectedSlaveKey;
+        await DeviceControlController.instance
+            .fetchActuators(slaveKey, silent: true);
+      },
+    )..start();
   }
 
   @override
   void dispose() {
+    _poller?.dispose();
     DeviceController.instance.removeListener(_handleDeviceChanged);
     DeviceControlController.instance.removeListener(_handleStateChanged);
     super.dispose();
@@ -64,7 +77,6 @@ class _DeviceControlScreenState extends State<DeviceControlScreen> {
     final slave = DeviceController.instance.selectedSlave;
     final controlState =
         DeviceControlController.instance.getStateForSlave(slaveKey);
-    final waterLevel = TelemetryService.getWaterLevelForDevice(slaveKey);
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
@@ -279,9 +291,28 @@ class _DeviceControlScreenState extends State<DeviceControlScreen> {
                               isNeutral: controlState.modeSyncStatus == 'DEFAULT_UNCONFIRMED',
                             ),
                             _buildStatusChip(
-                              label: 'Hardware Fisik',
-                              value: 'Mode Simulasi',
-                              isNeutral: true,
+                              label: 'Command ACK',
+                              value: _commandStatusLabel(
+                                  controlState.lastCommandStatus),
+                              isSuccess:
+                                  controlState.lastCommandStatus == 'APPLIED',
+                              isError: controlState.lastCommandStatus ==
+                                      'REJECTED' ||
+                                  controlState.lastCommandStatus == 'FAILED' ||
+                                  controlState.lastCommandStatus == 'TIMEOUT',
+                              isNeutral:
+                                  controlState.lastCommandStatus == null,
+                            ),
+                            _buildStatusChip(
+                              label: 'Controller',
+                              value: controlState.safetyOverride
+                                  ? 'SAFETY OVERRIDE'
+                                  : (controlState.controllerState ?? 'NORMAL'),
+                              isSuccess: !controlState.safetyOverride &&
+                                  controlState.controllerState != null,
+                              isError: controlState.safetyOverride,
+                              isNeutral: !controlState.safetyOverride &&
+                                  controlState.controllerState == null,
                             ),
                           ],
                         ),
@@ -289,7 +320,6 @@ class _DeviceControlScreenState extends State<DeviceControlScreen> {
                     ),
                   ),
 
-                  // Global Operating Mode Selector
                   OperatingModeSelector(
                     isAllAuto: controlState.isAllAuto,
                     isAllManual: controlState.isAllManual,
@@ -303,128 +333,82 @@ class _DeviceControlScreenState extends State<DeviceControlScreen> {
 
                   const SizedBox(height: 16),
 
-                  // 1. Mist Maker
+                  // 1. LED Heater (Relay CH2 — GPIO 27, Independent AUTO/MANUAL)
                   DeviceControlCard(
+                    key: const Key('device_screen_card_led_heater'),
+                    title: 'LED Heater',
+                    description:
+                        'Temp control (GPIO 27) • Actual: ${controlState.ledHeaterFeedback == null ? "Unreported" : (controlState.ledHeaterFeedback! ? "ON" : "OFF")}${controlState.requestedLedHeater != null ? " • Requested: ${controlState.requestedLedHeater! ? "ON" : "OFF"}" : ""}${controlState.safetyOverride ? " • Safety Override" : ""}',
+                    isLamp: true,
+                    isAutoMode: controlState.ledHeaterMode == DeviceMode.auto,
+                    statusText: controlState.ledHeaterOn ? 'ON' : 'OFF',
+                    controlType: DeviceControlType.toggle,
+                    isOn: controlState.ledHeaterOn,
+                    onModeToggle: (isAuto) {
+                      DeviceControlController.instance.setLedHeaterMode(
+                        slaveKey,
+                        isAuto ? DeviceMode.auto : DeviceMode.manual,
+                      );
+                    },
+                    onToggleChanged: (val) {
+                      DeviceControlController.instance
+                          .setLedHeater(slaveKey, val);
+                    },
+                  ),
+
+                  const SizedBox(height: 12),
+
+                  // 2. Mist Maker (Relay CH1 — GPIO 26, Independent AUTO/MANUAL)
+                  DeviceControlCard(
+                    key: const Key('device_screen_card_mist_maker'),
                     title: 'Mist Maker',
-                    description: 'Produces humidity',
+                    description:
+                        'Humidity control (GPIO 26) • Actual: ${controlState.mistMakerFeedback == null ? "Unreported" : (controlState.mistMakerFeedback! ? "ON" : "OFF")}${controlState.requestedMistMaker != null ? " • Requested: ${controlState.requestedMistMaker! ? "ON" : "OFF"}" : ""} • Cooldown: ${(controlState.mistCooldownRemainingSec ?? 0) > 0 ? "${controlState.mistCooldownRemainingSec}s rem" : "Ready"}${controlState.safetyOverride ? " • Safety Override" : ""}',
                     isMistMaker: true,
-                    isAutoMode:
-                        controlState.mistMakerMode == DeviceMode.auto,
+                    isAutoMode: controlState.mistMakerMode == DeviceMode.auto,
                     statusText: controlState.mistMakerOn ? 'ON' : 'OFF',
                     controlType: DeviceControlType.toggle,
                     isOn: controlState.mistMakerOn,
-                    onToggleChanged: (val) {
-                      DeviceControlController.instance
-                          .setMistMaker(slaveKey, val);
-                    },
                     onModeToggle: (isAuto) {
                       DeviceControlController.instance.setMistMakerMode(
                         slaveKey,
                         isAuto ? DeviceMode.auto : DeviceMode.manual,
                       );
                     },
+                    onToggleChanged: (val) {
+                      DeviceControlController.instance
+                          .setMistMaker(slaveKey, val);
+                    },
                   ),
 
                   const SizedBox(height: 12),
 
-                  // 2. Blower
+                  // 3. Fan Group (Single PWM — GPIO 18, Independent AUTO/MANUAL, AUTO->MANUAL = 0%)
                   DeviceControlCard(
-                    title: 'Blower',
-                    description: 'Chamber circulation',
+                    key: const Key('device_screen_card_fan_group'),
+                    title: 'Fan',
+                    description:
+                        'Fan Group • Single PWM 0–100% (GPIO 18) • Actual: ${controlState.fanSpeedFeedback == null ? "Unreported" : "${controlState.fanSpeedFeedback} %"}${controlState.requestedFanSpeed != null ? " • Requested: ${controlState.requestedFanSpeed} %" : ""} • State: ${controlState.controllerState ?? "NORMAL"}${controlState.safetyOverride ? " • Safety Override" : ""}',
                     isMistMaker: false,
-                    isAutoMode: controlState.blowerMode == DeviceMode.auto,
-                    statusText: controlState.blowerOn ? 'ON' : 'OFF',
-                    controlType: DeviceControlType.toggle,
-                    isOn: controlState.blowerOn,
-                    onToggleChanged: (val) {
-                      DeviceControlController.instance.setBlower(slaveKey, val);
-                    },
+                    isAutoMode: controlState.fanMode == DeviceMode.auto,
+                    statusText: '${controlState.fanSpeed} %',
+                    controlType: DeviceControlType.slider,
+                    fanSpeed: controlState.fanSpeed,
                     onModeToggle: (isAuto) {
-                      DeviceControlController.instance.setBlowerMode(
+                      DeviceControlController.instance.setFanMode(
                         slaveKey,
                         isAuto ? DeviceMode.auto : DeviceMode.manual,
                       );
                     },
-                  ),
-
-                  const SizedBox(height: 12),
-
-                  // 3. Intake Fan
-                  DeviceControlCard(
-                    title: 'Intake Fan',
-                    description: 'Fresh air intake',
-                    isMistMaker: false,
-                    isAutoMode:
-                        controlState.intakeFanMode == DeviceMode.auto,
-                    statusText: '${controlState.intakeFanSpeed} %',
-                    controlType: DeviceControlType.slider,
-                    fanSpeed: controlState.intakeFanSpeed,
                     onFanSpeedChanged: (val) {
                       DeviceControlController.instance
-                          .setIntakeFan(slaveKey, val);
+                          .setFanSpeed(slaveKey, val);
                     },
-                    onModeToggle: (isAuto) {
-                      DeviceControlController.instance.setIntakeFanMode(
-                        slaveKey,
-                        isAuto ? DeviceMode.auto : DeviceMode.manual,
-                      );
-                    },
-                  ),
-
-                  const SizedBox(height: 12),
-
-                  // 4. Exhaust Fan
-                  DeviceControlCard(
-                    title: 'Exhaust Fan',
-                    description: 'Air outlet',
-                    isMistMaker: false,
-                    isAutoMode:
-                        controlState.exhaustFanMode == DeviceMode.auto,
-                    statusText: '${controlState.exhaustFanSpeed} %',
-                    controlType: DeviceControlType.slider,
-                    fanSpeed: controlState.exhaustFanSpeed,
-                    onFanSpeedChanged: (val) {
-                      DeviceControlController.instance
-                          .setExhaustFan(slaveKey, val);
-                    },
-                    onModeToggle: (isAuto) {
-                      DeviceControlController.instance.setExhaustFanMode(
-                        slaveKey,
-                        isAuto ? DeviceMode.auto : DeviceMode.manual,
-                      );
-                    },
-                  ),
-
-                  const SizedBox(height: 12),
-
-                  // 5. Lampu (Manual Only)
-                  DeviceControlCard(
-                    title: 'Lampu',
-                    description: 'Pencahayaan chamber',
-                    isLamp: true,
-                    isManualOnly: true,
-                    isAutoMode: false,
-                    statusText: controlState.lampOn ? 'ON' : 'OFF',
-                    controlType: DeviceControlType.toggle,
-                    isOn: controlState.lampOn,
-                    onToggleChanged: (val) {
-                      DeviceControlController.instance.setLamp(slaveKey, val);
-                    },
-                  ),
-
-                  const SizedBox(height: 12),
-
-                  // 6. Water Level (Monitoring saja)
-                  WaterLevelControlCard(
-                    title: 'Water Level',
-                    description: waterLevel.description,
-                    status: waterLevel.status,
-                    percentage: waterLevel.percentageDisplay,
                   ),
 
                   const SizedBox(height: 14),
 
-                  // 7. Catatan Keamanan Perangkat Keras
+                  // 4. Catatan Keamanan Perangkat Keras
                   const DeviceNoticeCard(),
                 ],
               ),
@@ -433,6 +417,23 @@ class _DeviceControlScreenState extends State<DeviceControlScreen> {
         ),
       ),
     );
+  }
+
+  String _commandStatusLabel(String? status) {
+    switch (status) {
+      case 'PENDING':
+        return 'Menunggu ACK...';
+      case 'APPLIED':
+        return 'Diterapkan (APPLIED)';
+      case 'REJECTED':
+        return 'Ditolak (REJECTED)';
+      case 'FAILED':
+        return 'Gagal Kirim (FAILED)';
+      case 'TIMEOUT':
+        return 'Timeout ACK';
+      default:
+        return 'Siap';
+    }
   }
 
   Widget _buildStatusChip({

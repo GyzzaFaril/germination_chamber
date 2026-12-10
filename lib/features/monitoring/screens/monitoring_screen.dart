@@ -1,8 +1,12 @@
+import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import '../../../core/network/rest_screen_poller.dart';
 import '../../../core/responsive/responsive_context.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../models/monitoring_data.dart';
+import '../services/monitoring_api_service.dart';
 import '../services/monitoring_service.dart';
 import '../widgets/chamber_status_card.dart';
 import '../widgets/current_sensor_card.dart';
@@ -16,11 +20,13 @@ import '../../devices/models/chamber_slave_data.dart';
 import '../../devices/services/device_controller.dart';
 import '../../devices/widgets/device_selector.dart';
 import '../../notifications/widgets/notification_bell_button.dart';
-
-import '../services/monitoring_api_service.dart';
 import '../../sensor/services/telemetry_service.dart';
 
-/// Screen utama untuk modul Monitoring yang sepenuhnya Device-Scoped
+/// Screen utama modul Monitoring (Firmware v2 Hardware Alignment):
+/// - Sensors: Temperature (AHT20), Humidity (AHT20), Light (BH1750), Soil Moisture (V1.2)
+/// - Charts: Temperature & Humidity + Light Intensity (monitoring-only, dynamic Y bounds)
+/// - Status: Chamber & Controller Status (AUTO/MANUAL, State, Safety Override, LED Heater, Mist Maker, Fan Group)
+/// - Table: Latest Sensor Readings (v2 columns without legacy Water Level)
 class MonitoringScreen extends StatefulWidget {
   final MonitoringApiService? apiService;
 
@@ -32,9 +38,10 @@ class MonitoringScreen extends StatefulWidget {
 
 class _MonitoringScreenState extends State<MonitoringScreen> {
   late final MonitoringApiService _apiService;
+  RestScreenPoller? _poller;
+  int _pollCycleCount = 0;
   String _tempHumidityPeriod = '6H';
   String _lightPeriod = '6H';
-  String _waterLevelPeriod = '6H';
 
   String? _lastLoadedSlaveKey;
   final Map<String, List<TelemetryPoint>> _cachedPointsByPeriod = {};
@@ -50,10 +57,21 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
     _lastLoadedSlaveKey = currentKey;
     DeviceController.instance.addListener(_handleDeviceChanged);
     _loadAllData(currentKey);
+
+    _poller = RestScreenPoller(
+      interval: const Duration(seconds: 5),
+      isEnabled: () =>
+          mounted &&
+          (widget.apiService != null ||
+              !TelemetryService.isMockDataSource ||
+              DeviceControlController.instance.apiService != null),
+      onPoll: _pollPeriodic,
+    )..start();
   }
 
   @override
   void dispose() {
+    _poller?.dispose();
     DeviceController.instance.removeListener(_handleDeviceChanged);
     super.dispose();
   }
@@ -69,16 +87,44 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
   }
 
   Future<void> _loadAllData(String slaveKey) async {
-    _fetchLatestTelemetry(slaveKey);
-    _fetchHistoryForPeriod(slaveKey, _tempHumidityPeriod);
+    unawaited(_fetchLatestTelemetry(slaveKey));
+    if (DeviceControlController.instance.apiService != null) {
+      unawaited(
+        DeviceControlController.instance.fetchActuators(slaveKey, silent: true),
+      );
+    }
+    unawaited(_fetchHistoryForPeriod(slaveKey, _tempHumidityPeriod));
     if (_lightPeriod != _tempHumidityPeriod) {
-      _fetchHistoryForPeriod(slaveKey, _lightPeriod);
+      unawaited(_fetchHistoryForPeriod(slaveKey, _lightPeriod));
     }
-    if (_waterLevelPeriod != _tempHumidityPeriod &&
-        _waterLevelPeriod != _lightPeriod) {
-      _fetchHistoryForPeriod(slaveKey, _waterLevelPeriod);
+    unawaited(_fetchReadings(slaveKey));
+  }
+
+  Future<void> _pollPeriodic() async {
+    if (!mounted) return;
+    final slaveKey = DeviceController.instance.selectedSlaveKey;
+    _pollCycleCount++;
+
+    await _fetchLatestTelemetry(slaveKey);
+    if (!mounted) return;
+
+    if (DeviceControlController.instance.apiService != null) {
+      await DeviceControlController.instance
+          .fetchActuators(slaveKey, silent: true);
+      if (!mounted) return;
     }
-    _fetchReadings(slaveKey);
+
+    await _fetchReadings(slaveKey);
+    if (!mounted) return;
+
+    // Refresh downsampled history setiap 3 siklus (15 detik) agar query GROUP BY MySQL tetap ringan
+    if (_pollCycleCount % 3 == 0) {
+      await _fetchHistoryForPeriod(slaveKey, _tempHumidityPeriod);
+      if (!mounted) return;
+      if (_lightPeriod != _tempHumidityPeriod) {
+        await _fetchHistoryForPeriod(slaveKey, _lightPeriod);
+      }
+    }
   }
 
   Future<void> _fetchLatestTelemetry(String slaveKey) async {
@@ -95,12 +141,19 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
 
           DeviceController.instance.updateSlaveSensorFromLatestTelemetry(
             slaveKey: telemetry.slaveKey,
-            suhu1: telemetry.suhu1,
+            suhu1: telemetry.suhu1 ?? telemetry.suhuAvg,
             suhu2: telemetry.suhu2,
-            kelembaban1: telemetry.kelembaban1,
+            kelembaban1: telemetry.kelembaban1 ?? telemetry.kelembabanAvg,
             kelembaban2: telemetry.kelembaban2,
             waterLevel: telemetry.waterLevel,
             cahaya: telemetry.cahayaRawClear,
+            lightLux: telemetry.lightLux,
+            soilMoistureRaw: telemetry.soilMoistureRaw,
+            soilMoisturePercent: telemetry.soilMoisturePercent,
+            aht20Valid: telemetry.aht20Valid,
+            bh1750Valid: telemetry.bh1750Valid,
+            soilValid: telemetry.soilValid,
+            schemaVersion: telemetry.schemaVersion,
           );
           TelemetryService.useMqttDataSource();
 
@@ -172,18 +225,8 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
 
   static String _monthName(int month) {
     const months = [
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'Mei',
-      'Jun',
-      'Jul',
-      'Agu',
-      'Sep',
-      'Okt',
-      'Nov',
-      'Des'
+      'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
+      'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des',
     ];
     if (month >= 1 && month <= 12) {
       return months[month - 1];
@@ -228,6 +271,7 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
           temperature: baseMonitoringData.temperature,
           humidity: baseMonitoringData.humidity,
           light: baseMonitoringData.light,
+          soilMoisture: baseMonitoringData.soilMoisture,
           waterLevel: baseMonitoringData.waterLevel,
           latestReadings: _serverReadings ??
               (isMockMode ? baseMonitoringData.latestReadings : const []),
@@ -250,16 +294,12 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // 1. Header
                 _buildHeader(context, slave),
-
                 const Divider(
                   height: 1,
                   thickness: 1,
                   color: AppColors.lightBorder,
                 ),
-
-                // 2. Konten Utama Monitoring
                 Padding(
                   padding: EdgeInsets.symmetric(
                     horizontal: isDesktop ? 28.0 : 16.0,
@@ -268,7 +308,7 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // HIERARKI 1: Current Sensor Values (4 Cards)
+                      // HIERARKI 1: 4 Sensor Aktual Firmware v2
                       _buildCurrentSensorCards(isDesktop, monitoringData),
 
                       const SizedBox(height: 18),
@@ -281,17 +321,16 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
 
                       const SizedBox(height: 18),
 
-                      // HIERARKI 3: Water Level Chart + Chamber Status
-                      if (isDesktop)
-                        _buildWaterAndStatusRowDesktop(
-                            monitoringData, slave, controlState)
-                      else
-                        _buildWaterAndStatusColumnMobile(
-                            monitoringData, slave, controlState),
+                      // HIERARKI 3: Chamber & Controller Status (Firmware v2)
+                      _buildChamberStatusSection(
+                        monitoringData,
+                        slave,
+                        controlState,
+                      ),
 
                       const SizedBox(height: 18),
 
-                      // HIERARKI 4: Latest Sensor Readings (Tabel Full Width)
+                      // HIERARKI 4: Latest Sensor Readings (Tabel v2 Full Width)
                       LatestReadingsTableCard(
                         readings: monitoringData.latestReadings,
                       ),
@@ -306,7 +345,24 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
     );
   }
 
-  /// Header Monitoring yang konsisten dengan halaman Setpoint, Dashboard, dan Kontrol Perangkat
+  String _resolveTimeText(ChamberSlaveData slave) {
+    if (!TelemetryService.isMockDataSource && slave.lastSeenAt != null) {
+      final dt = slave.lastSeenAt!.toLocal();
+      return '${dt.hour.toString().padLeft(2, '0')}:${dt.minute.toString().padLeft(2, '0')}';
+    }
+    return _dbTimeText ??
+        (TelemetryService.isMockDataSource ? '14:32' : '--:--');
+  }
+
+  String _resolveDateText(ChamberSlaveData slave) {
+    if (!TelemetryService.isMockDataSource && slave.lastSeenAt != null) {
+      final dt = slave.lastSeenAt!.toLocal();
+      return '${dt.day} ${_monthName(dt.month)} ${dt.year}';
+    }
+    return _dbDateText ??
+        (TelemetryService.isMockDataSource ? '26 Apr 2025' : 'Belum ada data');
+  }
+
   Widget _buildHeader(BuildContext context, ChamberSlaveData slave) {
     final isDesktop = context.isDesktop;
 
@@ -323,7 +379,6 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              // Judul & Subtitle
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -378,8 +433,6 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                 ),
               ),
               const SizedBox(width: 16),
-
-              // Aksi Kanan: Selector Chamber (Desktop) + Bell Notifikasi + Waktu & Tanggal
               Row(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.center,
@@ -394,10 +447,7 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
                       Text(
-                        _dbTimeText ??
-                            (TelemetryService.isMockDataSource
-                                ? '14:32'
-                                : (slave.isOnline ? '14:32' : '--:--')),
+                        _resolveTimeText(slave),
                         style: const TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.w700,
@@ -407,12 +457,7 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        _dbDateText ??
-                            (TelemetryService.isMockDataSource
-                                ? '26 Apr 2025'
-                                : (slave.isOnline
-                                    ? '26 Apr 2025'
-                                    : 'Belum ada data')),
+                        _resolveDateText(slave),
                         style: AppTypography.bodySmall.copyWith(
                           color: AppColors.lightTextSecondary,
                           fontSize: 11,
@@ -433,7 +478,7 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
     );
   }
 
-  /// 4 Current Sensor Cards (Horizontal Row di Desktop, 2x2 di Tablet/Mobile)
+  /// 4 Current Sensor Cards (Firmware v2: Temp, Humidity, Light, Soil Moisture)
   Widget _buildCurrentSensorCards(
       bool isDesktop, MonitoringDeviceModel data) {
     final cardTemp = CurrentSensorCard(
@@ -463,13 +508,13 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
       iconColor: const Color(0xFFD97706),
     );
 
-    final cardWater = CurrentSensorCard(
-      label: data.waterLevel.label,
-      value: data.waterLevel.value,
-      unit: data.waterLevel.unit,
-      status: data.waterLevel.status,
-      icon: Icons.water,
-      iconColor: const Color(0xFF0284C7),
+    final cardSoil = CurrentSensorCard(
+      label: data.soilMoisture.label,
+      value: data.soilMoisture.value,
+      unit: data.soilMoisture.unit,
+      status: data.soilMoisture.status,
+      icon: Icons.grass_outlined,
+      iconColor: const Color(0xFF15803D),
     );
 
     if (isDesktop) {
@@ -481,7 +526,7 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
           const SizedBox(width: 14),
           Expanded(child: cardLight),
           const SizedBox(width: 14),
-          Expanded(child: cardWater),
+          Expanded(child: cardSoil),
         ],
       );
     } else {
@@ -499,7 +544,7 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
             children: [
               Expanded(child: cardLight),
               const SizedBox(width: 12),
-              Expanded(child: cardWater),
+              Expanded(child: cardSoil),
             ],
           ),
         ],
@@ -507,7 +552,6 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
     }
   }
 
-  /// Grafik Baris 1 Desktop: Temperature & Kelembapan + Cahaya
   Widget _buildChartsRowDesktop(MonitoringDeviceModel data) {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -519,7 +563,6 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
     );
   }
 
-  /// Grafik Baris 1 Mobile: Kolom bertumpuk
   Widget _buildChartsColumnMobile(MonitoringDeviceModel data) {
     return Column(
       children: [
@@ -530,62 +573,55 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
     );
   }
 
-  /// Grafik Baris 2 Desktop: Water Level + Chamber Status
-  Widget _buildWaterAndStatusRowDesktop(
+  Widget _buildChamberStatusSection(
     MonitoringDeviceModel data,
     ChamberSlaveData slave,
     DeviceControlState controlState,
   ) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Expanded(child: _buildWaterLevelChartCard(data)),
-        const SizedBox(width: 18),
-        Expanded(
-          child: ChamberStatusCard(
-            mode: controlState.operatingMode == DeviceMode.auto
-                ? 'AUTO'
-                : 'MANUAL',
-            mistMaker: controlState.mistMakerOn ? 'ON' : 'OFF',
-            blower: controlState.blowerOn ? 'ON' : 'OFF',
-            intakeFan: '${controlState.intakeFanSpeed} %',
-            exhaustFan: '${controlState.exhaustFanSpeed} %',
-            system: TelemetryService.isMockDataSource
-                ? (data.isOnline ? 'Online' : 'Offline')
-                : slave.statusLabel,
-          ),
-        ),
-      ],
+    final reportedMode = slave.controller?.mode ??
+        (controlState.operatingMode == DeviceMode.auto ? 'AUTO' : 'MANUAL');
+    final reportedState = slave.controller?.state ??
+        controlState.controllerState ??
+        (data.isOnline ? 'NORMAL' : 'OFFLINE');
+    final safetyOverride =
+        (slave.controller?.safetyOverride ?? false) || controlState.safetyOverride;
+    final physicalEnabled = slave.controller?.physicalOutputsEnabled ??
+        controlState.physicalOutputsEnabled ??
+        true;
+    final allowMockFallback = TelemetryService.isMockDataSource &&
+        DeviceControlController.instance.apiService == null &&
+        controlState.lastFeedbackReported == null &&
+        controlState.physicalOutputsEnabled == null;
+    final bool? actualLed = !physicalEnabled
+        ? false
+        : (controlState.ledHeaterFeedback ??
+            (allowMockFallback ? controlState.ledHeaterOn : null));
+    final bool? actualMist = !physicalEnabled
+        ? false
+        : (controlState.mistMakerFeedback ??
+            (allowMockFallback ? controlState.mistMakerOn : null));
+    final int? actualFan = !physicalEnabled
+        ? 0
+        : (controlState.fanSpeedFeedback ??
+            (allowMockFallback ? controlState.fanSpeed : null));
+
+    return ChamberStatusCard(
+      mode: reportedMode.toUpperCase(),
+      ledHeater: actualLed == null ? 'N/A' : (actualLed ? 'ON' : 'OFF'),
+      mistMaker: actualMist == null ? 'N/A' : (actualMist ? 'ON' : 'OFF'),
+      fanSpeed: actualFan == null ? 'N/A' : '$actualFan %',
+      controllerState: reportedState.toUpperCase(),
+      safetyOverride: safetyOverride,
+      physicalOutputsEnabled: physicalEnabled,
+      mistCooldownRemainingSec: slave.controller?.mistCooldownRemainingSec ??
+          controlState.mistCooldownRemainingSec,
+      system: TelemetryService.isMockDataSource
+          ? (data.isOnline ? 'Online' : 'Offline')
+          : slave.statusLabel,
+      lastTelemetry: '${_resolveTimeText(slave)} • ${_resolveDateText(slave)}',
     );
   }
 
-  /// Grafik Baris 2 Mobile: Kolom bertumpuk
-  Widget _buildWaterAndStatusColumnMobile(
-    MonitoringDeviceModel data,
-    ChamberSlaveData slave,
-    DeviceControlState controlState,
-  ) {
-    return Column(
-      children: [
-        _buildWaterLevelChartCard(data),
-        const SizedBox(height: 14),
-        ChamberStatusCard(
-          mode: controlState.operatingMode == DeviceMode.auto
-              ? 'AUTO'
-              : 'MANUAL',
-          mistMaker: controlState.mistMakerOn ? 'ON' : 'OFF',
-          blower: controlState.blowerOn ? 'ON' : 'OFF',
-          intakeFan: '${controlState.intakeFanSpeed} %',
-          exhaustFan: '${controlState.exhaustFanSpeed} %',
-          system: TelemetryService.isMockDataSource
-              ? (data.isOnline ? 'Online' : 'Offline')
-              : slave.statusLabel,
-        ),
-      ],
-    );
-  }
-
-  /// Placeholder saat grafik dalam keadaan offline atau belum ada data
   Widget _buildEmptyChartPlaceholder({bool isOnline = true}) {
     return Container(
       key: Key(isOnline
@@ -623,12 +659,54 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
     );
   }
 
-  /// Card 1: Grafik Temperature & Kelembapan
+  /// Menghitung batas sumbu Y yang adaptif dari titik non-null agar data aktual (termasuk `0.0`)
+  /// terplot akurat tanpa terpengaruh oleh bucket `null` (sensor invalid/unavailable).
+  (double, double) _computeBounds(
+    List<double?> values, {
+    required double defaultMin,
+    required double defaultMax,
+    required double padding,
+    double? hardMin,
+    double? hardMax,
+  }) {
+    final valid = values.whereType<double>().toList();
+    if (valid.isEmpty) return (defaultMin, defaultMax);
+    double minVal = valid.reduce(math.min);
+    double maxVal = valid.reduce(math.max);
+    double lo = minVal - padding;
+    double hi = maxVal + padding;
+    if (hardMin != null && lo < hardMin) lo = hardMin;
+    if (hardMax != null && hi > hardMax) hi = hardMax;
+    if ((hi - lo).abs() < 0.5) {
+      hi = lo + math.max(padding * 2, 1.0);
+    }
+    return (lo, hi);
+  }
+
   Widget _buildTempHumidityChartCard(MonitoringDeviceModel data) {
     final points = data.getTelemetryPoints(_tempHumidityPeriod);
     final timeLabels = points.map((p) => p.timeLabel).toList();
     final tempValues = points.map((p) => p.temperature).toList();
     final humidityValues = points.map((p) => p.humidity).toList();
+    final hasAnyTempOrHum =
+        tempValues.any((v) => v != null) || humidityValues.any((v) => v != null);
+
+    final (minTemp, maxTemp) = _computeBounds(
+      tempValues,
+      defaultMin: 20.0,
+      defaultMax: 35.0,
+      padding: 2.0,
+      hardMin: 0.0,
+      hardMax: 50.0,
+    );
+    final (minHum, maxHum) = _computeBounds(
+      humidityValues,
+      defaultMin: 60.0,
+      defaultMax: 100.0,
+      padding: 5.0,
+      hardMin: 0.0,
+      hardMax: 100.0,
+    );
 
     return MonitoringChartCard(
       title: 'Temperature & Kelembapan',
@@ -654,32 +732,41 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
           label: 'Kelembapan (%RH)',
         ),
       ],
-      chart: points.isEmpty
+      chart: (points.isEmpty || !hasAnyTempOrHum)
           ? _buildEmptyChartPlaceholder(isOnline: data.isOnline)
           : TelemetryLineChart(
               key: const Key('chart_temp_humidity'),
               timeLabels: timeLabels,
               values1: tempValues,
               color1: AppColors.primary,
-              min1: 25.0,
-              max1: 30.0,
+              min1: minTemp,
+              max1: maxTemp,
               values2: humidityValues,
               color2: const Color(0xFF0284C7),
-              min2: 75.0,
-              max2: 95.0,
+              min2: minHum,
+              max2: maxHum,
               height: 150,
             ),
     );
   }
 
-  /// Card 2: Grafik Cahaya
+  /// Card 2: Grafik Cahaya (BH1750 monitoring-only, tanpa legacy Setpoint 7000 lux)
   Widget _buildLightChartCard(MonitoringDeviceModel data) {
     final points = data.getTelemetryPoints(_lightPeriod);
     final timeLabels = points.map((p) => p.timeLabel).toList();
     final lightValues = points.map((p) => p.light).toList();
+    final hasAnyLight = lightValues.any((v) => v != null);
+
+    final (minLux, maxLux) = _computeBounds(
+      lightValues,
+      defaultMin: 0.0,
+      defaultMax: 100.0,
+      padding: 10.0,
+      hardMin: 0.0,
+    );
 
     return MonitoringChartCard(
-      title: 'Cahaya',
+      title: 'Cahaya (BH1750)',
       subtitle: data.isOnline
           ? _formatSubtitle(_lightPeriod)
           : (points.isEmpty
@@ -698,73 +785,16 @@ class _MonitoringScreenState extends State<MonitoringScreen> {
           color: const Color(0xFFD97706),
           label: 'Light (lux)',
         ),
-        const SizedBox(width: 16),
-        _buildLegendItem(
-          color: const Color(0xFF94A3B8),
-          label: 'Setpoint (7000 lux)',
-          isDashed: true,
-        ),
       ],
-      chart: points.isEmpty
+      chart: (points.isEmpty || !hasAnyLight)
           ? _buildEmptyChartPlaceholder(isOnline: data.isOnline)
           : TelemetryLineChart(
               key: const Key('chart_light'),
               timeLabels: timeLabels,
               values1: lightValues,
               color1: const Color(0xFFD97706),
-              min1: 5000.0,
-              max1: 9000.0,
-              dashedYValue: 7000.0,
-              dashedColor: const Color(0xFF94A3B8),
-              height: 150,
-            ),
-    );
-  }
-
-  /// Card 3: Grafik Water Level
-  Widget _buildWaterLevelChartCard(MonitoringDeviceModel data) {
-    final points = data.getTelemetryPoints(_waterLevelPeriod);
-    final timeLabels = points.map((p) => p.timeLabel).toList();
-    final waterValues = points.map((p) => p.waterLevel).toList();
-
-    return MonitoringChartCard(
-      title: 'Water Level',
-      subtitle: data.isOnline
-          ? _formatSubtitle(_waterLevelPeriod)
-          : (points.isEmpty
-              ? 'Perangkat Offline'
-              : '${_formatSubtitle(_waterLevelPeriod)} (Terakhir)'),
-      selectedPeriod: _waterLevelPeriod,
-      onPeriodChanged: (period) {
-        setState(() {
-          _waterLevelPeriod = period;
-        });
-        final slave = DeviceController.instance.selectedSlave;
-        _fetchHistoryForPeriod(slave.slaveKey, period);
-      },
-      legends: [
-        _buildLegendItem(
-          color: const Color(0xFF0284C7),
-          label: 'Water Level (%)',
-        ),
-        const SizedBox(width: 16),
-        _buildLegendItem(
-          color: const Color(0xFF94A3B8),
-          label: 'Target (80 %)',
-          isDashed: true,
-        ),
-      ],
-      chart: points.isEmpty
-          ? _buildEmptyChartPlaceholder(isOnline: data.isOnline)
-          : TelemetryLineChart(
-              key: const Key('chart_water_level'),
-              timeLabels: timeLabels,
-              values1: waterValues,
-              color1: const Color(0xFF0284C7),
-              min1: 60.0,
-              max1: 100.0,
-              dashedYValue: 80.0,
-              dashedColor: const Color(0xFF94A3B8),
+              min1: minLux,
+              max1: maxLux,
               height: 150,
             ),
     );

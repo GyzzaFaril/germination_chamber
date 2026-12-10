@@ -21,8 +21,13 @@ class WaterLevelControlCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isOffline = status.toLowerCase() == 'offline';
+    final isUnavailable = isOffline ||
+        status.toLowerCase() == 'tidak terpasang' ||
+        status == '--' ||
+        status.toLowerCase() == 'unavailable' ||
+        status.toLowerCase() == 'belum ada data sensor';
     final statusColor =
-        isOffline ? const Color(0xFF64748B) : AppColors.primary;
+        isUnavailable ? const Color(0xFF64748B) : AppColors.primary;
 
     return Container(
       key: const Key('water_level_control_card'),
@@ -41,13 +46,13 @@ class WaterLevelControlCard extends StatelessWidget {
             width: 44,
             height: 44,
             decoration: BoxDecoration(
-              color: isOffline ? const Color(0xFFF1F5F9) : const Color(0xFFE0F2FE),
+              color: isUnavailable ? const Color(0xFFF1F5F9) : const Color(0xFFE0F2FE),
               borderRadius: BorderRadius.circular(10),
             ),
             child: Icon(
               Icons.water_drop,
               size: 26,
-              color: isOffline ? const Color(0xFF94A3B8) : const Color(0xFF0284C7),
+              color: isUnavailable ? const Color(0xFF94A3B8) : const Color(0xFF0284C7),
             ),
           );
 

@@ -6,6 +6,22 @@ export type ModeSyncStatus =
   | 'FAILED'
   | 'TIMEOUT';
 
+export type CommandStatus =
+  | 'PENDING'
+  | 'APPLIED'
+  | 'REJECTED'
+  | 'FAILED'
+  | 'TIMEOUT';
+
+export interface CommandAckDto {
+  slaveKey: string;
+  type?: string;
+  command_id: string;
+  accepted: boolean;
+  errorReason?: string;
+  timestamp?: number;
+}
+
 export interface ActuatorCommandState {
   operatingMode: 'auto' | 'manual';
   modeVersion?: number;
@@ -14,7 +30,11 @@ export interface ActuatorCommandState {
   modeSyncError?: string | null;
   modeSyncRequestedAt?: string | null;
   mistMakerMode: 'auto' | 'manual';
+  ledHeaterMode?: 'auto' | 'manual';
+  fanMode?: 'auto' | 'manual';
   mistMakerCommand: boolean;
+  ledHeaterCommand?: boolean;
+  fanSpeed?: number;
   blowerMode: 'auto' | 'manual';
   blowerCommand: boolean;
   intakeFanMode: 'auto' | 'manual';
@@ -26,12 +46,17 @@ export interface ActuatorCommandState {
   lampu3Command: boolean;
   lampu4Command: boolean;
   lampu5Command: boolean;
+  lastCommandId?: string | null;
+  lastCommandStatus?: CommandStatus | null;
+  lastCommandError?: string | null;
   updatedAt: string;
 }
 
 export interface ModeMqttPayload {
+  command_id?: string;
   slaveKey: string;
-  mode: 'auto' | 'manual';
+  actuator?: 'mist_maker' | 'led_heater' | 'fan' | 'all';
+  mode: 'auto' | 'manual' | 'AUTO' | 'MANUAL';
   version: number;
   timestamp: number;
 }
@@ -39,16 +64,40 @@ export interface ModeMqttPayload {
 export interface ModeAckDto {
   slaveKey: string;
   type?: string;
-  mode: 'auto' | 'manual';
+  actuator?: string;
+  command_id?: string;
+  mode: 'auto' | 'manual' | 'AUTO' | 'MANUAL';
   version: number;
   accepted: boolean;
   persistedNvs?: boolean;
+  physical_outputs_enabled?: boolean;
+  dry_run?: boolean;
   errorReason?: string;
   timestamp?: number;
 }
 
+export type CommandAuditActionType =
+  | 'MODE_CHANGE'
+  | 'MANUAL_COMMAND'
+  | 'SETPOINT_UPDATE';
+
+export interface CommandAuditLogRecord {
+  id: number;
+  slaveKey: string;
+  commandId: string | null;
+  actionType: CommandAuditActionType;
+  actuator: string;
+  requestedValue: string;
+  status: CommandStatus;
+  errorReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface ActuatorFeedbackState {
   mistMakerState: boolean;
+  ledHeaterState?: boolean;
+  fanSpeed?: number;
   blowerState: boolean;
   intakeFanSpeed: number;
   exhaustFanSpeed: number;
@@ -57,6 +106,22 @@ export interface ActuatorFeedbackState {
   lampu3State: boolean;
   lampu4State: boolean;
   lampu5State: boolean;
+  controllerMode?: string | null;
+  controllerState?: string | null;
+  safetyOverride?: boolean;
+  physicalOutputsEnabled?: boolean | null;
+  requestedActuators?: {
+    ledHeater: boolean | null;
+    mistMaker: boolean | null;
+    fanSpeed: number | null;
+  } | null;
+  mistCooldownRemainingSec?: number | null;
+  mistOnElapsedSec?: number | null;
+  actuatorModes?: {
+    mistMaker: 'AUTO' | 'MANUAL' | null;
+    ledHeater: 'AUTO' | 'MANUAL' | null;
+    fan: 'AUTO' | 'MANUAL' | null;
+  } | null;
   lastReported: string | null;
 }
 
@@ -70,16 +135,25 @@ export interface PostActuatorResponseDto {
   success: boolean;
   slaveKey: string;
   published: boolean;
+  commandId?: string;
+  commandStatus?: CommandStatus;
   message: string;
   mqttPayload: Record<string, unknown> | null;
   commands: ActuatorCommandState;
 }
 
 export interface UpdateActuatorDto {
-  // Format 1: Target-based
+  // Format 1: Target-based (v1 & v2)
+  command_id?: string;
+  commandId?: string;
   actuator?: string;
   value?: unknown;
   mode?: string;
+  led_heater?: boolean;
+  ledHeater?: boolean;
+  fan?: number;
+  fan_speed?: number;
+  fanSpeed?: number;
 
   // Format 2: Direct / Batch field properties
   operatingMode?: string;
@@ -87,6 +161,10 @@ export interface UpdateActuatorDto {
 
   mistMakerMode?: string;
   mist_maker_mode?: string;
+  ledHeaterMode?: string;
+  led_heater_mode?: string;
+  fanMode?: string;
+  fan_mode?: string;
   mistMakerCommand?: boolean;
   mist_maker_command?: boolean;
   mistMaker?: boolean;

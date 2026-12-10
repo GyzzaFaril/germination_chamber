@@ -34,7 +34,14 @@ interface SensorLogRow extends RowDataPacket {
   kelembaban2: string | number | null;
   kelembaban_avg: string | number | null;
   cahaya_raw_clear: string | number | null;
+  light_lux?: string | number | null;
   water_level: string | number | null;
+  soil_moisture_raw?: number | null;
+  soil_moisture_percent?: string | number | null;
+  aht20_valid?: number | null;
+  bh1750_valid?: number | null;
+  soil_valid?: number | null;
+  schema_version?: number | null;
   recorded_at: Date | string;
 }
 
@@ -47,6 +54,8 @@ interface SensorBucketRow extends RowDataPacket {
   kelembaban2: string | number | null;
   kelembaban_avg: string | number | null;
   cahaya_raw_clear: string | number | null;
+  light_lux?: string | number | null;
+  soil_moisture_raw?: string | number | null;
   water_level: string | number | null;
   sample_count: number | string;
 }
@@ -97,7 +106,10 @@ export class MonitoringService {
 
     try {
       const [rows] = await this.databaseService.query<SensorLogRow[]>(
-        `SELECT id, slave_key, suhu1, suhu2, suhu_avg, kelembaban1, kelembaban2, kelembaban_avg, cahaya_raw_clear, water_level, recorded_at
+        `SELECT id, slave_key, suhu1, suhu2, suhu_avg, kelembaban1, kelembaban2, kelembaban_avg,
+                cahaya_raw_clear, light_lux, water_level,
+                soil_moisture_raw, soil_moisture_percent,
+                aht20_valid, bh1750_valid, soil_valid, schema_version, recorded_at
          FROM chamber_sensor_logs
          WHERE slave_key = ?
          ORDER BY id DESC
@@ -145,6 +157,8 @@ export class MonitoringService {
           ROUND(AVG(kelembaban2), 1) as kelembaban2,
           ROUND(AVG(kelembaban_avg), 1) as kelembaban_avg,
           ROUND(AVG(cahaya_raw_clear)) as cahaya_raw_clear,
+          ROUND(AVG(light_lux), 2) as light_lux,
+          ROUND(AVG(soil_moisture_raw)) as soil_moisture_raw,
           ROUND(AVG(water_level)) as water_level,
           COUNT(*) as sample_count
         FROM chamber_sensor_logs
@@ -162,14 +176,16 @@ export class MonitoringService {
 
       const points: TelemetryPointDto[] = (rows || []).map((r) => ({
         timestamp: this.formatDate(r.bucket_time),
-        suhu1: Number(r.suhu1 ?? 0),
-        suhu2: Number(r.suhu2 ?? 0),
-        suhuAvg: Number(r.suhu_avg ?? 0),
-        kelembaban1: Number(r.kelembaban1 ?? 0),
-        kelembaban2: Number(r.kelembaban2 ?? 0),
-        kelembabanAvg: Number(r.kelembaban_avg ?? 0),
-        cahayaRawClear: Number(r.cahaya_raw_clear ?? 0),
-        waterLevel: Number(r.water_level ?? 0),
+        suhu1: this.parseNullableNumber(r.suhu1),
+        suhu2: this.parseNullableNumber(r.suhu2),
+        suhuAvg: this.parseNullableNumber(r.suhu_avg),
+        kelembaban1: this.parseNullableNumber(r.kelembaban1),
+        kelembaban2: this.parseNullableNumber(r.kelembaban2),
+        kelembabanAvg: this.parseNullableNumber(r.kelembaban_avg),
+        cahayaRawClear: this.parseNullableNumber(r.cahaya_raw_clear),
+        lightLux: this.parseNullableNumber(r.light_lux),
+        soilMoistureRaw: this.parseNullableNumber(r.soil_moisture_raw),
+        waterLevel: this.parseNullableNumber(r.water_level),
         sampleCount: Number(r.sample_count ?? 0),
       }));
 
@@ -324,7 +340,10 @@ export class MonitoringService {
 
     try {
       const [rows] = await this.databaseService.query<SensorLogRow[]>(
-        `SELECT id, slave_key, suhu1, suhu2, suhu_avg, kelembaban1, kelembaban2, kelembaban_avg, cahaya_raw_clear, water_level, recorded_at
+        `SELECT id, slave_key, suhu1, suhu2, suhu_avg, kelembaban1, kelembaban2, kelembaban_avg,
+                cahaya_raw_clear, light_lux, water_level,
+                soil_moisture_raw, soil_moisture_percent,
+                aht20_valid, bh1750_valid, soil_valid, schema_version, recorded_at
          FROM chamber_sensor_logs
          WHERE slave_key = ?
          ORDER BY id DESC
@@ -332,19 +351,43 @@ export class MonitoringService {
         [slaveKey, safeLimit],
       );
 
-      return (rows || []).map((r) => ({
-        id: Number(r.id),
-        slaveKey: r.slave_key,
-        suhu1: Number(r.suhu1 ?? 0),
-        suhu2: Number(r.suhu2 ?? 0),
-        suhuAvg: Number(r.suhu_avg ?? 0),
-        kelembaban1: Number(r.kelembaban1 ?? 0),
-        kelembaban2: Number(r.kelembaban2 ?? 0),
-        kelembabanAvg: Number(r.kelembaban_avg ?? 0),
-        cahayaRawClear: Number(r.cahaya_raw_clear ?? 0),
-        waterLevel: Number(r.water_level ?? 0),
-        recordedAt: this.formatDate(r.recorded_at),
-      }));
+      return (rows || []).map((r) => {
+        const dto: TelemetryReadingRowDto = {
+          id: Number(r.id),
+          slaveKey: r.slave_key,
+          suhu1: this.parseNullableNumber(r.suhu1),
+          suhu2: this.parseNullableNumber(r.suhu2),
+          suhuAvg: this.parseNullableNumber(r.suhu_avg),
+          kelembaban1: this.parseNullableNumber(r.kelembaban1),
+          kelembaban2: this.parseNullableNumber(r.kelembaban2),
+          kelembabanAvg: this.parseNullableNumber(r.kelembaban_avg),
+          cahayaRawClear: this.parseNullableNumber(r.cahaya_raw_clear),
+          waterLevel: this.parseNullableNumber(r.water_level),
+          recordedAt: this.formatDate(r.recorded_at),
+        };
+        if (r.schema_version !== undefined && r.schema_version !== null) {
+          dto.schemaVersion = Number(r.schema_version);
+        }
+        if (r.light_lux !== undefined) {
+          dto.lightLux = this.parseNullableNumber(r.light_lux);
+        }
+        if (r.soil_moisture_raw !== undefined) {
+          dto.soilMoistureRaw = this.parseNullableNumber(r.soil_moisture_raw);
+        }
+        if (r.soil_moisture_percent !== undefined) {
+          dto.soilMoisturePercent = this.parseNullableNumber(r.soil_moisture_percent);
+        }
+        if (r.aht20_valid !== undefined) {
+          dto.aht20Valid = this.parseNullableBoolean(r.aht20_valid);
+        }
+        if (r.bh1750_valid !== undefined) {
+          dto.bh1750Valid = this.parseNullableBoolean(r.bh1750_valid);
+        }
+        if (r.soil_valid !== undefined) {
+          dto.soilValid = this.parseNullableBoolean(r.soil_valid);
+        }
+        return dto;
+      });
     } catch (err: unknown) {
       if (err instanceof NotFoundException || err instanceof BadRequestException) {
         throw err;
@@ -379,18 +422,72 @@ export class MonitoringService {
   }
 
   private mapToLatestTelemetryDto(row: SensorLogRow): LatestTelemetryDto {
-    return {
+    const base: LatestTelemetryDto = {
       slaveKey: row.slave_key,
-      suhu1: Number(row.suhu1 ?? 0),
-      suhu2: Number(row.suhu2 ?? 0),
-      suhuAvg: Number(row.suhu_avg ?? 0),
-      kelembaban1: Number(row.kelembaban1 ?? 0),
-      kelembaban2: Number(row.kelembaban2 ?? 0),
-      kelembabanAvg: Number(row.kelembaban_avg ?? 0),
-      cahayaRawClear: Number(row.cahaya_raw_clear ?? 0),
-      waterLevel: Number(row.water_level ?? 0),
+      suhu1: this.parseNullableNumber(row.suhu1),
+      suhu2: this.parseNullableNumber(row.suhu2),
+      suhuAvg: this.parseNullableNumber(row.suhu_avg),
+      kelembaban1: this.parseNullableNumber(row.kelembaban1),
+      kelembaban2: this.parseNullableNumber(row.kelembaban2),
+      kelembabanAvg: this.parseNullableNumber(row.kelembaban_avg),
+      cahayaRawClear: this.parseNullableNumber(row.cahaya_raw_clear),
+      waterLevel: this.parseNullableNumber(row.water_level),
       recordedAt: this.formatDate(row.recorded_at),
     };
+
+    if (row.schema_version !== undefined && row.schema_version !== null) {
+      base.schemaVersion = Number(row.schema_version);
+    }
+    if (row.light_lux !== undefined) {
+      base.lightLux = this.parseNullableNumber(row.light_lux);
+    }
+    if (row.soil_moisture_raw !== undefined) {
+      base.soilMoistureRaw = this.parseNullableNumber(row.soil_moisture_raw);
+    }
+    if (row.soil_moisture_percent !== undefined) {
+      base.soilMoisturePercent = this.parseNullableNumber(row.soil_moisture_percent);
+    }
+    if (row.aht20_valid !== undefined) {
+      base.aht20Valid = this.parseNullableBoolean(row.aht20_valid);
+    }
+    if (row.bh1750_valid !== undefined) {
+      base.bh1750Valid = this.parseNullableBoolean(row.bh1750_valid);
+    }
+    if (row.soil_valid !== undefined) {
+      base.soilValid = this.parseNullableBoolean(row.soil_valid);
+    }
+
+    return base;
+  }
+
+  private parseNullableNumber(val: unknown): number | null {
+    if (val === null || val === undefined || val === '') {
+      return null;
+    }
+    const parsed = Number(val);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+
+  private parseNullableBoolean(val: unknown): boolean | null {
+    if (val === null || val === undefined) {
+      return null;
+    }
+    if (typeof val === 'boolean') {
+      return val;
+    }
+    if (typeof val === 'number') {
+      return val !== 0;
+    }
+    if (typeof val === 'string') {
+      const normalized = val.trim().toLowerCase();
+      if (normalized === '1' || normalized === 'true') return true;
+      if (normalized === '0' || normalized === 'false') return false;
+      return null;
+    }
+    if (Buffer.isBuffer(val)) {
+      return val.length > 0 && val[0] !== 0;
+    }
+    return Boolean(val);
   }
 
   private formatDate(val: Date | string): string {

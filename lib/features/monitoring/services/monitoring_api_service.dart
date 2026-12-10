@@ -27,9 +27,7 @@ class MonitoringApiService {
     try {
       final response = await _client.get(
         uri,
-        headers: {
-          'Accept': 'application/json',
-        },
+        headers: ApiConfig.readHeaders(),
       ).timeout(ApiConfig.timeout);
 
       if (response.statusCode == 200) {
@@ -90,9 +88,7 @@ class MonitoringApiService {
     try {
       final response = await _client.get(
         uri,
-        headers: {
-          'Accept': 'application/json',
-        },
+        headers: ApiConfig.readHeaders(),
       ).timeout(ApiConfig.timeout);
 
       if (response.statusCode == 200) {
@@ -154,9 +150,7 @@ class MonitoringApiService {
     try {
       final response = await _client.get(
         uri,
-        headers: {
-          'Accept': 'application/json',
-        },
+        headers: ApiConfig.readHeaders(),
       ).timeout(ApiConfig.timeout);
 
       if (response.statusCode == 200) {
@@ -214,9 +208,7 @@ class MonitoringApiService {
     try {
       final response = await _client.get(
         uri,
-        headers: {
-          'Accept': 'application/json',
-        },
+        headers: ApiConfig.readHeaders(),
       ).timeout(ApiConfig.timeout);
 
       if (response.statusCode == 200) {
@@ -277,9 +269,7 @@ class MonitoringApiService {
     try {
       final response = await _client.get(
         uri,
-        headers: {
-          'Accept': 'application/json',
-        },
+        headers: ApiConfig.readHeaders(),
       ).timeout(ApiConfig.timeout);
 
       if (response.statusCode == 200) {

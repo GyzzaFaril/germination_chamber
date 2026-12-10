@@ -20,9 +20,7 @@ class SetpointApiService {
     try {
       final response = await _client.get(
         uri,
-        headers: {
-          'Accept': 'application/json',
-        },
+        headers: ApiConfig.readHeaders(),
       ).timeout(ApiConfig.timeout);
 
       if (response.statusCode == 200) {
@@ -33,6 +31,13 @@ class SetpointApiService {
         return const ApiFailure(
           message: 'Format respon dari server tidak valid',
           statusCode: 200,
+        );
+      } else if (response.statusCode == 401 || response.statusCode == 403) {
+        final errorMsg = _extractErrorMessage(response.body) ??
+            'Autentikasi API ditolak (${response.statusCode}): periksa konfigurasi x-api-key';
+        return ApiFailure(
+          message: errorMsg,
+          statusCode: response.statusCode,
         );
       } else if (response.statusCode == 404) {
         return ApiFailure(
@@ -48,11 +53,13 @@ class SetpointApiService {
         );
       }
     } on SocketException catch (e) {
+      ApiConfig.recordHttpOutcome(networkError: true);
       debugPrint('[SetpointApiService] SocketException: $e');
       return const ApiFailure(
         message: 'Tidak dapat terhubung ke server backend NestJS',
       );
     } on TimeoutException {
+      ApiConfig.recordHttpOutcome(networkError: true);
       return const ApiFailure(
         message: 'Waktu tunggu koneksi ke server habis (timeout)',
       );
@@ -79,14 +86,12 @@ class SetpointApiService {
     try {
       final response = await _client.patch(
         uri,
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json',
-        },
+        headers: ApiConfig.writeHeaders(targetUri: uri),
         body: jsonEncode(changedFields),
       ).timeout(ApiConfig.timeout);
 
       if (response.statusCode == 200) {
+        ApiConfig.recordHttpOutcome(statusCode: 200);
         final dynamic decoded = jsonDecode(response.body);
         if (decoded is Map<String, dynamic>) {
           return ApiSuccess(SetpointData.fromJson(decoded));
@@ -94,6 +99,14 @@ class SetpointApiService {
         return const ApiFailure(
           message: 'Format respon dari server tidak valid',
           statusCode: 200,
+        );
+      } else if (response.statusCode == 401 || response.statusCode == 403) {
+        ApiConfig.recordHttpOutcome(statusCode: response.statusCode);
+        final errorMsg = _extractErrorMessage(response.body) ??
+            'Autentikasi API ditolak (${response.statusCode}): header x-api-key tidak valid atau belum disetel';
+        return ApiFailure(
+          message: errorMsg,
+          statusCode: response.statusCode,
         );
       } else {
         final errorMsg = _extractErrorMessage(response.body) ??
@@ -104,11 +117,13 @@ class SetpointApiService {
         );
       }
     } on SocketException catch (e) {
+      ApiConfig.recordHttpOutcome(networkError: true);
       debugPrint('[SetpointApiService] SocketException: $e');
       return const ApiFailure(
         message: 'Tidak dapat terhubung ke server backend NestJS',
       );
     } on TimeoutException {
+      ApiConfig.recordHttpOutcome(networkError: true);
       return const ApiFailure(
         message: 'Waktu tunggu koneksi ke server habis (timeout)',
       );

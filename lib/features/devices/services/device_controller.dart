@@ -321,6 +321,14 @@ class DeviceController extends ChangeNotifier {
         continue;
       }
 
+      // Isolasi Firmware v2: jangan izinkan payload legacy (schema v1)
+      // menimpa chamber yang sudah aktif menggunakan Firmware v2.
+      if (existing != null &&
+          existing.schemaVersion >= 2 &&
+          incomingSlave.schemaVersion < 2) {
+        continue;
+      }
+
       if (existing != null) {
         _slaves[key] = incomingSlave.copyWith(
           displayName: existing.displayName,
@@ -339,10 +347,12 @@ class DeviceController extends ChangeNotifier {
       }
       changed = true;
 
-      // Sinkronisasi status aktuator ke DeviceControlController
+      // Sinkronisasi status aktuator & controller v2 ke DeviceControlController
       DeviceControlController.instance.updateFromActuator(
         key,
         incomingSlave.actuator,
+        controller: incomingSlave.controller,
+        requestedActuator: incomingSlave.requestedActuator,
       );
     }
 
@@ -364,6 +374,8 @@ class DeviceController extends ChangeNotifier {
     DeviceControlController.instance.updateFromActuator(
       slaveKey,
       slaveData.actuator,
+      controller: slaveData.controller,
+      requestedActuator: slaveData.requestedActuator,
     );
     notifyListeners();
   }
@@ -395,24 +407,63 @@ class DeviceController extends ChangeNotifier {
   /// Menandai hasSensorData: true tanpa memaksakan status koneksi menjadi online.
   void updateSlaveSensorFromLatestTelemetry({
     required String slaveKey,
-    required double suhu1,
-    required double suhu2,
-    required double kelembaban1,
-    required double kelembaban2,
-    required int waterLevel,
-    required int cahaya,
+    required double? suhu1,
+    required double? suhu2,
+    required double? kelembaban1,
+    required double? kelembaban2,
+    required int? waterLevel,
+    required int? cahaya,
+    double? lightLux,
+    int? soilMoistureRaw,
+    double? soilMoisturePercent,
+    bool? aht20Valid,
+    bool? bh1750Valid,
+    bool? soilValid,
+    int? schemaVersion,
     bool? isOnline,
   }) {
     final existing = _slaves[slaveKey];
     if (existing != null) {
+      // Jangan izinkan data REST API legacy menimpa state live v2
+      final incomingSchema = schemaVersion ?? 1;
+      if (existing.schemaVersion >= 2 && incomingSchema < 2) {
+        return;
+      }
+
+      final hasTemp1 = suhu1 != null && (aht20Valid ?? true);
+      final hasTemp2 = suhu2 != null && incomingSchema < 2;
+      final hasHum1 = kelembaban1 != null && (aht20Valid ?? true);
+      final hasHum2 = kelembaban2 != null && incomingSchema < 2;
+      final hasLux = (lightLux != null || cahaya != null) && (bh1750Valid ?? true);
+      final hasSoil = soilMoistureRaw != null && (soilValid ?? true);
+      final hasWl = waterLevel != null && incomingSchema < 2;
+
       _slaves[slaveKey] = existing.copyWith(
+        schemaVersion: incomingSchema,
         sensor: existing.sensor.copyWith(
-          suhu1: suhu1,
-          suhu2: suhu2,
-          kelembaban1: kelembaban1,
-          kelembaban2: kelembaban2,
-          waterLevel: waterLevel,
-          cahaya: cahaya,
+          suhu1: suhu1 ?? 0.0,
+          suhu2: suhu2 ?? 0.0,
+          kelembaban1: kelembaban1 ?? 0.0,
+          kelembaban2: kelembaban2 ?? 0.0,
+          waterLevel: waterLevel ?? 0,
+          cahaya: cahaya ?? lightLux?.round() ?? 0,
+          lightLux: lightLux,
+          soilMoistureRaw: soilMoistureRaw,
+          soilMoisturePercent: soilMoisturePercent,
+          hasSuhu1: hasTemp1,
+          hasSuhu2: hasTemp2,
+          hasKelembaban1: hasHum1,
+          hasKelembaban2: hasHum2,
+          hasWaterLevel: hasWl,
+          hasLight: hasLux,
+          hasSoilMoisture: hasSoil,
+          validity: (aht20Valid != null || bh1750Valid != null || soilValid != null)
+              ? SlaveSensorValidity(
+                  aht20: aht20Valid ?? hasTemp1,
+                  bh1750: bh1750Valid ?? hasLux,
+                  soilMoisture: soilValid ?? hasSoil,
+                )
+              : existing.sensor.validity,
         ),
         hasSensorData: true,
         // Pertahankan status koneksi backend jika isOnline tidak ditentukan eksplisit

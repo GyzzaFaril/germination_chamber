@@ -61,12 +61,16 @@ class MockTelemetryDataSource implements TelemetryDataSource {
           lightLux: 0,
           ambientLightLux: 0,
           lightStatus: 'Offline',
+          hasTemperature: false,
+          hasHumidity: false,
+          hasLight: false,
           waterLevel: WaterLevelTelemetry(
             slaveKey: slaveKey,
             percentage: 0,
             status: 'Offline',
             description: 'Sensor tidak terhubung',
             isOffline: true,
+            isAvailable: false,
           ),
         );
 

@@ -26,12 +26,11 @@ class ChamberApiService {
     try {
       final response = await _client.get(
         uri,
-        headers: {
-          'Accept': 'application/json',
-        },
+        headers: ApiConfig.readHeaders(),
       ).timeout(ApiConfig.timeout);
 
       if (response.statusCode == 200) {
+        ApiConfig.recordHttpOutcome(statusCode: 200);
         final dynamic decoded = jsonDecode(response.body);
         if (decoded is List) {
           final items = decoded
@@ -44,6 +43,14 @@ class ChamberApiService {
           message: 'Format respon dari server tidak valid (diharapkan list)',
           statusCode: 200,
         );
+      } else if (response.statusCode == 401 || response.statusCode == 403) {
+        ApiConfig.recordHttpOutcome(statusCode: response.statusCode);
+        final errorMsg = _extractErrorMessage(response.body) ??
+            'Autentikasi API ditolak (${response.statusCode}): periksa konfigurasi x-api-key';
+        return ApiFailure(
+          message: errorMsg,
+          statusCode: response.statusCode,
+        );
       } else {
         final errorMsg = _extractErrorMessage(response.body) ??
             'Gagal memuat daftar chamber (${response.statusCode})';
@@ -53,11 +60,13 @@ class ChamberApiService {
         );
       }
     } on SocketException catch (e) {
+      ApiConfig.recordHttpOutcome(networkError: true);
       debugPrint('[ChamberApiService] SocketException: $e');
       return const ApiFailure(
         message: 'Tidak dapat terhubung ke server backend NestJS',
       );
     } on TimeoutException {
+      ApiConfig.recordHttpOutcome(networkError: true);
       return const ApiFailure(
         message: 'Waktu tunggu koneksi ke server habis (timeout)',
       );
@@ -76,9 +85,7 @@ class ChamberApiService {
     try {
       final response = await _client.get(
         uri,
-        headers: {
-          'Accept': 'application/json',
-        },
+        headers: ApiConfig.readHeaders(),
       ).timeout(ApiConfig.timeout);
 
       if (response.statusCode == 200) {
@@ -89,6 +96,14 @@ class ChamberApiService {
         return const ApiFailure(
           message: 'Format respon detail chamber tidak valid',
           statusCode: 200,
+        );
+      } else if (response.statusCode == 401 || response.statusCode == 403) {
+        ApiConfig.recordHttpOutcome(statusCode: response.statusCode);
+        final errorMsg = _extractErrorMessage(response.body) ??
+            'Autentikasi API ditolak (${response.statusCode}): periksa konfigurasi x-api-key';
+        return ApiFailure(
+          message: errorMsg,
+          statusCode: response.statusCode,
         );
       } else if (response.statusCode == 404) {
         return ApiFailure(
@@ -104,11 +119,13 @@ class ChamberApiService {
         );
       }
     } on SocketException catch (e) {
+      ApiConfig.recordHttpOutcome(networkError: true);
       debugPrint('[ChamberApiService] SocketException: $e');
       return const ApiFailure(
         message: 'Tidak dapat terhubung ke server backend NestJS',
       );
     } on TimeoutException {
+      ApiConfig.recordHttpOutcome(networkError: true);
       return const ApiFailure(
         message: 'Waktu tunggu koneksi ke server habis (timeout)',
       );
@@ -150,6 +167,14 @@ class ChamberApiService {
           message: 'Format respon dari server tidak valid',
           statusCode: response.statusCode,
         );
+      } else if (response.statusCode == 401 || response.statusCode == 403) {
+        ApiConfig.recordHttpOutcome(statusCode: response.statusCode);
+        final errorMsg = _extractErrorMessage(response.body) ??
+            'Autentikasi API ditolak (${response.statusCode}): header x-api-key tidak valid atau belum disetel';
+        return ApiFailure(
+          message: errorMsg,
+          statusCode: response.statusCode,
+        );
       } else if (response.statusCode == 409) {
         final errorMsg = _extractErrorMessage(response.body) ??
             'Kabinet dengan slaveKey "$slaveKey" sudah terdaftar';
@@ -166,11 +191,13 @@ class ChamberApiService {
         );
       }
     } on SocketException catch (e) {
+      ApiConfig.recordHttpOutcome(networkError: true);
       debugPrint('[ChamberApiService] SocketException: $e');
       return const ApiFailure(
         message: 'Tidak dapat terhubung ke server backend NestJS',
       );
     } on TimeoutException {
+      ApiConfig.recordHttpOutcome(networkError: true);
       return const ApiFailure(
         message: 'Waktu tunggu koneksi ke server habis (timeout)',
       );
@@ -220,6 +247,14 @@ class ChamberApiService {
           message: 'Format respon dari server tidak valid',
           statusCode: 200,
         );
+      } else if (response.statusCode == 401 || response.statusCode == 403) {
+        ApiConfig.recordHttpOutcome(statusCode: response.statusCode);
+        final errorMsg = _extractErrorMessage(response.body) ??
+            'Autentikasi API ditolak (${response.statusCode}): header x-api-key tidak valid atau belum disetel';
+        return ApiFailure(
+          message: errorMsg,
+          statusCode: response.statusCode,
+        );
       } else if (response.statusCode == 404) {
         return ApiFailure(
           message: 'Kabinet $slaveKey tidak ditemukan di database',
@@ -234,11 +269,13 @@ class ChamberApiService {
         );
       }
     } on SocketException catch (e) {
+      ApiConfig.recordHttpOutcome(networkError: true);
       debugPrint('[ChamberApiService] SocketException: $e');
       return const ApiFailure(
         message: 'Tidak dapat terhubung ke server backend NestJS',
       );
     } on TimeoutException {
+      ApiConfig.recordHttpOutcome(networkError: true);
       return const ApiFailure(
         message: 'Waktu tunggu koneksi ke server habis (timeout)',
       );
@@ -276,10 +313,7 @@ extension _HttpClientExt on http.Client {
     required bool isPost,
     required String body,
   }) {
-    final headers = {
-      'Content-Type': 'application/json',
-      'Accept': 'application/json',
-    };
+    final headers = ApiConfig.writeHeaders(targetUri: uri);
     if (isPost) {
       return post(uri, headers: headers, body: body).timeout(ApiConfig.timeout);
     } else {

@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:mqtt_client/mqtt_client.dart' as mqtt;
 import 'package:mqtt_client/mqtt_server_client.dart';
 import '../../devices/services/device_controller.dart';
+import '../../device_control/services/device_control_controller.dart';
 import '../../sensor/services/telemetry_service.dart';
 import '../models/mqtt_config.dart';
 import '../models/mqtt_connection_state.dart';
@@ -28,12 +31,46 @@ class MqttService {
 
   final StreamController<String> _messageStreamController =
       StreamController<String>.broadcast();
+  final StreamController<Map<String, dynamic>> _ackStreamController =
+      StreamController<Map<String, dynamic>>.broadcast();
 
   Timer? _reconnectTimer;
   bool _isManualDisconnect = false;
+  bool _directConnectionEnabled = false;
   int _reconnectAttempts = 0;
-  static const int _maxReconnectAttempts = 5;
-  static const Duration _reconnectDelay = Duration(seconds: 5);
+  static const Duration baseReconnectDelay = Duration(seconds: 2);
+  static const Duration maxReconnectDelay = Duration(seconds: 60);
+
+  /// Menunjukkan apakah koneksi MQTT langsung dari Flutter diizinkan.
+  /// Secara default `false` pada arsitektur deployment lokal (Flutter berkomunikasi murni via REST API ke NestJS).
+  bool get isDirectConnectionEnabled => _directConnectionEnabled;
+
+  /// Hanya untuk pengujian terisolasi backward-compatibility pada unit test MQTT.
+  /// Aplikasi operasional Flutter Windows TIDAK pernah mengaktifkan koneksi MQTT langsung.
+  @visibleForTesting
+  void setDirectConnectionEnabled(bool enabled) {
+    _directConnectionEnabled = enabled;
+    if (!enabled) {
+      disconnect();
+    }
+  }
+
+  /// Stream pesan ACK dari topik GerminationChamber/{slaveKey}/ack
+  Stream<Map<String, dynamic>> get ackStream => _ackStreamController.stream;
+
+  /// Jumlah percobaan reconnect saat ini
+  @visibleForTesting
+  int get reconnectAttempts => _reconnectAttempts;
+
+  /// Perhitungan exponential backoff berkelanjutan dengan batas maksimum (2s -> 4s -> 8s -> ... -> 60s)
+  @visibleForTesting
+  static Duration computeBackoffDelay(int attempt) {
+    final safeAttempt = attempt <= 1 ? 0 : (attempt - 1).clamp(0, 6);
+    final secs = baseReconnectDelay.inSeconds * math.pow(2, safeAttempt).toInt();
+    return Duration(
+      seconds: secs.clamp(baseReconnectDelay.inSeconds, maxReconnectDelay.inSeconds),
+    );
+  }
 
   /// Konfigurasi aktif saat ini
   MqttConfig get config => _config;
@@ -61,6 +98,9 @@ class MqttService {
   /// Mengubah konfigurasi broker
   void setConfig(MqttConfig newConfig) {
     _config = newConfig;
+    if (!_directConnectionEnabled) {
+      return;
+    }
     if (_connectionState.value == MqttConnectionState.connected ||
         _connectionState.value == MqttConnectionState.connecting) {
       disconnect();
@@ -68,8 +108,18 @@ class MqttService {
     }
   }
 
-  /// Memulai koneksi ke MQTT broker dengan proteksi idempotency ketat
+  /// Memulai koneksi ke MQTT broker dengan proteksi idempotency ketat.
+  /// Dinonaktifkan secara default pada arsitektur REST-only lokal.
   Future<bool> connect() async {
+    if (!_directConnectionEnabled) {
+      _cancelReconnect();
+      _connectionState.value = MqttConnectionState.disconnected;
+      debugPrint(
+        '[MQTT] Direct MQTT connection disabled: Flutter operates exclusively via NestJS REST API.',
+      );
+      return false;
+    }
+
     _isManualDisconnect = false;
     _cancelReconnect();
 
@@ -92,7 +142,7 @@ class MqttService {
     final sessionToken = ++_sessionToken;
 
     debugPrint(
-      '[MQTT] connecting: host=${_config.host}, port=${_config.port}, clientId=$clientId, topic=${_config.topic}',
+      '[MQTT] connecting: host=${_config.host}, port=${_config.port}, clientId=$clientId, topics=${_config.topics.join(", ")}',
     );
 
     try {
@@ -143,7 +193,7 @@ class MqttService {
         _cancelReconnect();
         _reconnectAttempts = 0;
         _connectionState.value = MqttConnectionState.connected;
-        _subscribeToTopic(client, sessionToken);
+        _subscribeToTopics(client, sessionToken);
         _listenToUpdates(client, sessionToken);
         return true;
       } else {
@@ -167,13 +217,15 @@ class MqttService {
     }
   }
 
-  void _subscribeToTopic(MqttServerClient targetClient, int sessionToken) {
+  void _subscribeToTopics(MqttServerClient targetClient, int sessionToken) {
     if (_client != targetClient ||
         _sessionToken != sessionToken ||
         _connectionState.value != MqttConnectionState.connected) {
       return;
     }
-    targetClient.subscribe(_config.topic, mqtt.MqttQos.atMostOnce);
+    for (final topic in _config.topics) {
+      targetClient.subscribe(topic, mqtt.MqttQos.atMostOnce);
+    }
   }
 
   void _listenToUpdates(MqttServerClient targetClient, int sessionToken) {
@@ -197,16 +249,90 @@ class MqttService {
     );
   }
 
+  /// Mengecek apakah topic berasal dari kanal legacy yang harus diisolasi dari v2.
+  static bool isLegacyTopic(String? topic) {
+    if (topic == null || topic.isEmpty) return false;
+    final trimmed = topic.trim();
+    return trimmed == 'mygerminationchamber/data' ||
+        trimmed.startsWith('mygerminationchamber/');
+  }
+
+  /// Mengecek apakah subtopik di bawah GerminationChamber/# bukan payload telemetri data
+  /// (misalnya /ack, /control, /setpoint, /mode).
+  static bool isNonTelemetrySubtopic(String? topic) {
+    if (topic == null || topic.isEmpty) return false;
+    final trimmed = topic.trim();
+    return trimmed.endsWith('/ack') ||
+        trimmed.endsWith('/control') ||
+        trimmed.endsWith('/setpoint') ||
+        trimmed.endsWith('/mode');
+  }
+
+  /// Ekstraksi slaveKey dari topic MQTT jika tersedia.
+  /// Format yang didukung:
+  /// - 'GerminationChamber/slaveX/data' atau 'GerminationChamber/slaveX' -> 'slaveX'
+  /// Topik legacy 'mygerminationchamber/data' diisolasi (mengembalikan null).
+  static String? extractSlaveKeyFromTopic(String? topic) {
+    if (topic == null || topic.isEmpty) return null;
+    final trimmed = topic.trim();
+    if (isLegacyTopic(trimmed)) return null;
+
+    final match = RegExp(r'GerminationChamber/([^/]+)').firstMatch(trimmed);
+    if (match != null) {
+      final key = match.group(1);
+      if (key != null && key != '#' && key != '+') {
+        return key;
+      }
+    }
+    return null;
+  }
+
   /// Memproses payload string mentah (baik dari jaringan MQTT maupun simulasi test)
   void handleIncomingPayload(String rawPayload, {String? topic}) {
     if (topic != null) {
       debugPrint('[MQTT] message received: topic=$topic');
     }
+
+    // Isolasi topik legacy agar tidak menimpa state Firmware v2 (slave1)
+    if (isLegacyTopic(topic)) {
+      debugPrint(
+        '[MQTT] Legacy topic "$topic" diabaikan agar tidak mencemari state Firmware v2.',
+      );
+      return;
+    }
+
+    // Tangani subtopik /ack secara langsung untuk memperbarui status perintah & mode tanpa polling
+    if (topic != null && topic.trim().endsWith('/ack')) {
+      try {
+        final decoded = jsonDecode(rawPayload);
+        if (decoded is Map) {
+          final ackMap = Map<String, dynamic>.from(decoded);
+          final ackSlave =
+              (ackMap['slaveKey'] as String?) ?? extractSlaveKeyFromTopic(topic) ?? 'slave1';
+          _ackStreamController.add(ackMap);
+          DeviceControlController.instance.handleIncomingAck(ackSlave, ackMap);
+        }
+      } catch (e) {
+        debugPrint('[MQTT] ACK JSON tidak valid, diabaikan: $e');
+      }
+      return;
+    }
+
+    // Abaikan subtopik non-telemetri lainnya (control/setpoint/mode) dari wildcard GerminationChamber/#
+    if (isNonTelemetrySubtopic(topic)) {
+      return;
+    }
+
     debugPrint('[MQTT] message received: $rawPayload');
     _messageStreamController.add(rawPayload);
 
-    // Parse menggunakan parser aman
-    final root = MqttPayloadParser.parse(rawPayload);
+    final targetSlave = extractSlaveKeyFromTopic(topic) ?? 'slave1';
+
+    // Parse menggunakan parser aman dengan target slave kontekstual dari topic
+    final root = MqttPayloadParser.parse(
+      rawPayload,
+      defaultSlaveKey: targetSlave,
+    );
     if (root != null) {
       TelemetryService.useMqttDataSource();
       // Perbarui realtime state di DeviceController
@@ -239,7 +365,7 @@ class MqttService {
   }
 
   void _scheduleReconnect() {
-    if (_isManualDisconnect) return;
+    if (!_directConnectionEnabled || _isManualDisconnect) return;
 
     // Jangan menjadwalkan reconnect jika sudah connected atau sedang connecting
     if (_connectionState.value == MqttConnectionState.connected ||
@@ -252,15 +378,13 @@ class MqttService {
       return;
     }
 
-    if (_reconnectAttempts >= _maxReconnectAttempts) {
-      debugPrint('[MQTT] error: Telah mencapai batas maksimum reconnect ($_maxReconnectAttempts). Berhenti mencoba otomatis.');
-      return;
-    }
-
     _reconnectAttempts++;
-    debugPrint('[MQTT] connecting: Menjadwalkan reconnect #$_reconnectAttempts dalam ${_reconnectDelay.inSeconds} detik...');
+    final delay = computeBackoffDelay(_reconnectAttempts);
+    debugPrint(
+      '[MQTT] connecting: Menjadwalkan reconnect #$_reconnectAttempts dalam ${delay.inSeconds} detik (exponential backoff)...',
+    );
 
-    _reconnectTimer = Timer(_reconnectDelay, () {
+    _reconnectTimer = Timer(delay, () {
       _reconnectTimer = null;
       if (!_isManualDisconnect &&
           _connectionState.value != MqttConnectionState.connected &&
@@ -304,6 +428,7 @@ class MqttService {
   void dispose() {
     disconnect();
     _messageStreamController.close();
+    _ackStreamController.close();
     _connectionState.dispose();
   }
 }

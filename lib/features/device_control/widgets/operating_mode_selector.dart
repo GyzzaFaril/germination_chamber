@@ -36,8 +36,10 @@ class OperatingModeSelector extends StatelessWidget {
         builder: (context, constraints) {
           final isNarrow = constraints.maxWidth < 750;
 
-          final labelWidget = Row(
-            mainAxisSize: MainAxisSize.min,
+          final labelWidget = Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               const Text(
                 'Operating mode',
@@ -47,10 +49,7 @@ class OperatingModeSelector extends StatelessWidget {
                   color: AppColors.lightTextPrimary,
                 ),
               ),
-              if (modeSyncStatus != null) ...[
-                const SizedBox(width: 8),
-                _buildSyncBadge(),
-              ],
+              if (modeSyncStatus != null) _buildSyncBadge(),
             ],
           );
 

@@ -457,13 +457,11 @@ void main() {
       // Biarkan Future selesai dan setState dipanggil
       await tester.pumpAndSettle();
 
-      // Verifikasi sensor data terbaru terintegrasi ke kartu Dashboard
-      expect(find.text('29.6 °C'), findsOneWidget); // Rata-rata Ruang
-      expect(find.text('29.4 °C'), findsOneWidget); // Sensor 1
-      expect(find.text('29.8 °C'), findsOneWidget); // Sensor 2
-      expect(find.text('87 %RH'), findsOneWidget); // Kelembaban rata-rata
-      expect(find.text('8150 lux'), findsWidgets); // Intensitas cahaya
-      expect(find.text('85 %'), findsOneWidget); // Water level
+      // Verifikasi sensor data terbaru terintegrasi ke kartu Dashboard v2
+      expect(find.text('29.6'), findsOneWidget); // Temperature
+      expect(find.text('87'), findsOneWidget); // Humidity
+      expect(find.text('8150'), findsOneWidget); // Light lux
+      expect(find.text('Water Level'), findsNothing); // Tidak ada Water Level di v2
     });
 
     testWidgets('MonitoringScreen memuat histori telemetri dan tabel readings dari MonitoringApiService', (WidgetTester tester) async {
@@ -551,6 +549,206 @@ void main() {
       expect(find.text('28.3'), findsNWidgets(2)); // Card dan row tabel
       expect(find.text('7420'), findsNWidgets(2)); // Card dan row tabel
       expect(find.text('Latest Sensor Readings'), findsOneWidget);
+    });
+
+    test('[Defect 05] LatestTelemetryDto & TelemetryPointDto membedakan JSON null dari numerik 0 serta memetakan lightLux & soilMoistureRaw', () {
+      final nullLatest = LatestTelemetryDto.fromJson({
+        'slaveKey': 'slave1',
+        'suhu1': null,
+        'suhu2': null,
+        'suhuAvg': null,
+        'kelembaban1': null,
+        'kelembaban2': null,
+        'kelembabanAvg': null,
+        'cahayaRawClear': null,
+        'lightLux': null,
+        'soilMoistureRaw': null,
+        'soilMoisturePercent': null,
+        'waterLevel': null,
+        'aht20Valid': false,
+        'bh1750Valid': false,
+        'soilValid': false,
+        'schemaVersion': 2,
+        'recordedAt': '2026-12-07T10:00:00.000Z',
+      });
+      expect(nullLatest.suhu1, isNull);
+      expect(nullLatest.suhuAvg, isNull);
+      expect(nullLatest.kelembabanAvg, isNull);
+      expect(nullLatest.cahayaRawClear, isNull);
+      expect(nullLatest.lightLux, isNull);
+      expect(nullLatest.soilMoistureRaw, isNull);
+      expect(nullLatest.waterLevel, isNull);
+
+      final zeroLatest = LatestTelemetryDto.fromJson({
+        'slaveKey': 'slave1',
+        'suhu1': 0.0,
+        'suhuAvg': 0.0,
+        'kelembaban1': 0.0,
+        'kelembabanAvg': 0.0,
+        'cahayaRawClear': 0,
+        'lightLux': 0.0,
+        'soilMoistureRaw': 2387,
+        'soilMoisturePercent': null,
+        'aht20Valid': true,
+        'bh1750Valid': true,
+        'soilValid': true,
+        'schemaVersion': 2,
+        'recordedAt': '2026-12-07T10:01:00.000Z',
+      });
+      expect(zeroLatest.suhuAvg, 0.0);
+      expect(zeroLatest.kelembabanAvg, 0.0);
+      expect(zeroLatest.lightLux, 0.0);
+      expect(zeroLatest.soilMoistureRaw, 2387);
+      expect(zeroLatest.soilMoisturePercent, isNull);
+
+      final nullPointDto = TelemetryPointDto.fromJson({
+        'timestamp': '2026-12-07T10:00:00.000Z',
+        'suhu1': null,
+        'suhuAvg': null,
+        'kelembaban1': null,
+        'kelembabanAvg': null,
+        'cahayaRawClear': null,
+        'lightLux': null,
+        'soilMoistureRaw': null,
+        'waterLevel': null,
+        'sampleCount': 4,
+      });
+      final nullPoint = nullPointDto.toTelemetryPoint(period: '1H');
+      expect(nullPoint.temperature, isNull);
+      expect(nullPoint.humidity, isNull);
+      expect(nullPoint.light, isNull);
+      expect(nullPoint.soilMoistureRaw, isNull);
+
+      final v2ZeroPointDto = TelemetryPointDto.fromJson({
+        'timestamp': '2026-12-07T10:01:00.000Z',
+        'suhu1': 0.0,
+        'suhuAvg': 0.0,
+        'kelembaban1': 0.0,
+        'kelembabanAvg': 0.0,
+        'cahayaRawClear': 3,
+        'lightLux': 3.33,
+        'soilMoistureRaw': 2410,
+        'waterLevel': null,
+        'sampleCount': 6,
+      });
+      final v2ZeroPoint = v2ZeroPointDto.toTelemetryPoint(period: '1H');
+      expect(v2ZeroPoint.temperature, 0.0);
+      expect(v2ZeroPoint.humidity, 0.0);
+      expect(v2ZeroPoint.light, closeTo(3.33, 0.001));
+      expect(v2ZeroPoint.soilMoistureRaw, 2410);
+      expect(v2ZeroPoint.waterLevel, isNull);
+    });
+
+    testWidgets('[Defect 05] MonitoringScreen merender grafik campuran bucket NULL dan nilai numerik (termasuk 0.0) tanpa crash', (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(1920, 1200);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      final mockClient = MockClient((request) async {
+        if (request.url.path.contains('/telemetry/latest')) {
+          return http.Response(
+            jsonEncode({
+              'slaveKey': 'slave1',
+              'suhu1': 0.0,
+              'suhuAvg': 0.0,
+              'kelembaban1': 0.0,
+              'kelembabanAvg': 0.0,
+              'cahayaRawClear': 0,
+              'lightLux': 0.0,
+              'soilMoistureRaw': 2387,
+              'soilMoisturePercent': null,
+              'aht20Valid': true,
+              'bh1750Valid': true,
+              'soilValid': true,
+              'schemaVersion': 2,
+              'recordedAt': '2026-12-07T11:20:00.000Z',
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        } else if (request.url.path.contains('/telemetry/readings')) {
+          return http.Response('[]', 200, headers: {'content-type': 'application/json'});
+        } else {
+          return http.Response(
+            jsonEncode({
+              'slaveKey': 'slave1',
+              'range': '6h',
+              'bucketSeconds': 300,
+              'count': 4,
+              'data': [
+                {
+                  'timestamp': '2026-12-07T11:00:00.000Z',
+                  'suhuAvg': 26.5,
+                  'kelembabanAvg': 82.0,
+                  'lightLux': 12.5,
+                  'soilMoistureRaw': 2380,
+                  'sampleCount': 10,
+                },
+                {
+                  'timestamp': '2026-12-07T11:05:00.000Z',
+                  'suhuAvg': null,
+                  'kelembabanAvg': null,
+                  'lightLux': null,
+                  'soilMoistureRaw': null,
+                  'sampleCount': 5,
+                },
+                {
+                  'timestamp': '2026-12-07T11:10:00.000Z',
+                  'suhuAvg': 0.0,
+                  'kelembabanAvg': 0.0,
+                  'lightLux': 0.0,
+                  'soilMoistureRaw': 2387,
+                  'sampleCount': 10,
+                },
+                {
+                  'timestamp': '2026-12-07T11:15:00.000Z',
+                  'suhuAvg': 27.1,
+                  'kelembabanAvg': 84.0,
+                  'lightLux': 15.25,
+                  'soilMoistureRaw': 2390,
+                  'sampleCount': 10,
+                },
+              ],
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }
+      });
+
+      DeviceController.instance.updateSlaveSensorFromLatestTelemetry(
+        slaveKey: 'slave1',
+        suhu1: 0.0,
+        suhu2: null,
+        kelembaban1: 0.0,
+        kelembaban2: null,
+        waterLevel: null,
+        cahaya: 0,
+        lightLux: 0.0,
+        soilMoistureRaw: 2387,
+        aht20Valid: true,
+        bh1750Valid: true,
+        soilValid: true,
+        schemaVersion: 2,
+        isOnline: true,
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MonitoringScreen(apiService: MonitoringApiService(client: mockClient)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Nilai nol yang sah (0.0 °C, 0.0 %RH, 0.00 lux) tampil sebagai angka nol, BUKAN '--'
+      expect(find.text('0.0'), findsNWidgets(2));
+      expect(find.text('0.00'), findsOneWidget);
+      expect(find.text('2387'), findsOneWidget);
+
+      // Kedua grafik tetap dirender tanpa exception meskipun ada bucket null di tengah
+      expect(find.byKey(const Key('chart_temp_humidity')), findsOneWidget);
+      expect(find.byKey(const Key('chart_light')), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
   });
 }

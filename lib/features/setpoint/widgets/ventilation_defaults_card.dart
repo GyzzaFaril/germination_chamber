@@ -2,17 +2,20 @@ import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_radius.dart';
 
-/// Card sisi kanan: 'Ventilation defaults' yang menampilkan default mode AUTO (read-only)
+/// Card sisi kanan: 'AUTO mode defaults' yang menampilkan parameter aktif
+/// untuk Firmware v2 (shared fan PWM & mist maker safety guard) secara read-only.
 class VentilationDefaultsCard extends StatelessWidget {
-  final int intakeFanSpeed;
-  final int exhaustFanSpeed;
-  final int blowerDelaySeconds;
+  final int fanVentilationSpeed;
+  final int fanCoolingSpeed;
+  final int maxOnDurationSeconds;
+  final int cooldownSeconds;
 
   const VentilationDefaultsCard({
     super.key,
-    this.intakeFanSpeed = 60,
-    this.exhaustFanSpeed = 50,
-    this.blowerDelaySeconds = 60,
+    this.fanVentilationSpeed = 30,
+    this.fanCoolingSpeed = 100,
+    this.maxOnDurationSeconds = 60,
+    this.cooldownSeconds = 120,
   });
 
   @override
@@ -29,9 +32,8 @@ class VentilationDefaultsCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          // Judul
           const Text(
-            'Ventilation defaults',
+            'AUTO mode defaults',
             style: TextStyle(
               fontSize: 15.5,
               fontWeight: FontWeight.w700,
@@ -39,37 +41,32 @@ class VentilationDefaultsCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 3),
-          // Subtitle
           const Text(
-            'Used by AUTO mode',
+            'Active saved parameters for shared fan & mist safety',
             style: TextStyle(
               fontSize: 12,
               color: AppColors.lightTextSecondary,
             ),
           ),
-
-          const SizedBox(height: 24),
-
-          // 1. Intake Fan
+          const SizedBox(height: 22),
           _buildDefaultRow(
-            label: 'Intake fan',
-            valueText: '$intakeFanSpeed %',
+            label: 'Fan ventilation speed',
+            valueText: '$fanVentilationSpeed %',
           ),
-
-          const SizedBox(height: 20),
-
-          // 2. Exhaust Fan
+          const SizedBox(height: 16),
           _buildDefaultRow(
-            label: 'Exhaust fan',
-            valueText: '$exhaustFanSpeed %',
+            label: 'Fan cooling speed',
+            valueText: '$fanCoolingSpeed %',
           ),
-
-          const SizedBox(height: 20),
-
-          // 3. Blower delay after Mist OFF
+          const SizedBox(height: 16),
           _buildDefaultRow(
-            label: 'Blower delay after Mist OFF',
-            valueText: '$blowerDelaySeconds s',
+            label: 'Mist max ON duration',
+            valueText: '$maxOnDurationSeconds s',
+          ),
+          const SizedBox(height: 16),
+          _buildDefaultRow(
+            label: 'Mist cooldown',
+            valueText: '$cooldownSeconds s',
           ),
         ],
       ),

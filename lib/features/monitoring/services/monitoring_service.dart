@@ -13,6 +13,56 @@ class MonitoringService {
   /// Mengambil data monitoring lengkap berdasarkan slaveKey
   static MonitoringDeviceModel getDataForSlave(String slaveKey) {
     final telemetry = TelemetryService.getTelemetryForSlave(slaveKey);
+    final isMock = TelemetryService.isMockDataSource;
+
+    final soilStatus = telemetry.isOffline
+        ? 'Offline'
+        : (!telemetry.hasSoilMoisture
+            ? 'No data'
+            : (telemetry.soilValid == false
+                ? 'Sensor Invalid'
+                : telemetry.soilMoisturePercentDisplay));
+
+    final soilMetric = CurrentSensorMetric(
+      label: 'Soil Moisture',
+      value: telemetry.soilMoistureRawDisplay,
+      unit: 'ADC',
+      status: soilStatus,
+    );
+
+    if (!isMock) {
+      return MonitoringDeviceModel(
+        slaveKey: slaveKey,
+        isOnline: !telemetry.isOffline,
+        temperature: CurrentSensorMetric(
+          label: 'Temperature',
+          value: telemetry.temperatureDisplay,
+          unit: '°C',
+          status: telemetry.temperatureStatus,
+        ),
+        humidity: CurrentSensorMetric(
+          label: 'Kelembapan',
+          value: telemetry.humidityDisplay,
+          unit: '%RH',
+          status: telemetry.humidityStatus,
+        ),
+        light: CurrentSensorMetric(
+          label: 'Cahaya',
+          value: telemetry.lightDisplay,
+          unit: 'lux',
+          status: telemetry.lightStatus,
+        ),
+        soilMoisture: soilMetric,
+        waterLevel: CurrentSensorMetric(
+          label: 'Water Level',
+          value: '--',
+          unit: '%',
+          status: 'Not Installed',
+        ),
+        latestReadings: const [],
+        getTelemetryPoints: (_) => const [],
+      );
+    }
 
     switch (slaveKey) {
       case 'slave2':
@@ -37,6 +87,7 @@ class MonitoringService {
             unit: 'lux',
             status: telemetry.lightStatus,
           ),
+          soilMoisture: soilMetric,
           waterLevel: CurrentSensorMetric(
             label: 'Water Level',
             value: telemetry.waterLevel.valueString,
@@ -69,6 +120,7 @@ class MonitoringService {
             unit: 'lux',
             status: telemetry.lightStatus,
           ),
+          soilMoisture: soilMetric,
           waterLevel: CurrentSensorMetric(
             label: 'Water Level',
             value: telemetry.waterLevel.valueString,
@@ -102,6 +154,7 @@ class MonitoringService {
             unit: 'lux',
             status: telemetry.lightStatus,
           ),
+          soilMoisture: soilMetric,
           waterLevel: CurrentSensorMetric(
             label: 'Water Level',
             value: telemetry.waterLevel.valueString,

@@ -1,14 +1,16 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 
-/// Painter minimalis untuk menggambar kurva telemetri dengan grid tipis dan garis dashed setpoint
+/// Painter minimalis untuk menggambar kurva telemetri dengan grid tipis dan garis dashed setpoint.
+/// Mendukung titik `null` (sensor unavailable/invalid pada bucket tertentu) dengan memutus segmen garis
+/// tanpa membuat lonjakan palsu ke angka `0`, sambil tetap memplot nilai `0.0` yang valid.
 class TelemetryChartPainter extends CustomPainter {
-  final List<double> values1;
+  final List<double?> values1;
   final Color color1;
   final double min1;
   final double max1;
 
-  final List<double>? values2;
+  final List<double?>? values2;
   final Color? color2;
   final double? min2;
   final double? max2;
@@ -31,7 +33,9 @@ class TelemetryChartPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (values1.isEmpty) return;
+    final hasAnyPrimary = values1.any((v) => v != null);
+    final hasAnySecondary = values2 != null && values2!.any((v) => v != null);
+    if (!hasAnyPrimary && !hasAnySecondary) return;
 
     final gridPaint = Paint()
       ..color = const Color(0xFFE2E8F0)
@@ -79,29 +83,31 @@ class TelemetryChartPainter extends CustomPainter {
       );
     }
 
-    // 4. Gambar Garis 1 (Utama, misal Temperature / Light / Water Level)
-    _drawLineSeries(
-      canvas: canvas,
-      size: size,
-      values: values1,
-      min: min1,
-      max: max1,
-      color: color1,
-    );
+    // 4. Gambar Garis 1 (Utama, misal Temperature / Light)
+    if (values1.isNotEmpty) {
+      _drawLineSeries(
+        canvas: canvas,
+        size: size,
+        values: values1,
+        min: min1,
+        max: max1,
+        color: color1,
+      );
+    }
   }
 
   void _drawLineSeries({
     required Canvas canvas,
     required Size size,
-    required List<double> values,
+    required List<double?> values,
     required double min,
     required double max,
     required Color color,
   }) {
-    if (values.length < 2) return;
+    if (values.isEmpty || !values.any((v) => v != null)) return;
 
     final range = max - min == 0 ? 1.0 : max - min;
-    final stepX = size.width / (values.length - 1);
+    final stepX = values.length > 1 ? size.width / (values.length - 1) : 0.0;
 
     final linePaint = Paint()
       ..color = color
@@ -121,41 +127,57 @@ class TelemetryChartPainter extends CustomPainter {
       ).createShader(Rect.fromLTWH(0, 0, size.width, size.height))
       ..style = PaintingStyle.fill;
 
-    final path = Path();
-    final fillPath = Path();
-
-    final List<Offset> points = [];
+    // Kumpulkan segmen kontinu titik non-null agar titik `null` memutus garis tanpa jatuh ke 0
+    final List<List<Offset>> segments = [];
+    List<Offset> currentSegment = [];
+    final List<Offset> allPoints = [];
 
     for (int i = 0; i < values.length; i++) {
-      final x = i * stepX;
-      final normalized = ((values[i] - min) / range).clamp(0.0, 1.0);
-      final y = (size.height - (normalized * (size.height - 8))) - 4;
-      points.add(Offset(x, y));
+      final val = values[i];
+      if (val == null) {
+        if (currentSegment.isNotEmpty) {
+          segments.add(currentSegment);
+          currentSegment = [];
+        }
+        continue;
+      }
 
-      if (i == 0) {
-        path.moveTo(x, y);
-        fillPath.moveTo(x, size.height);
-        fillPath.lineTo(x, y);
-      } else {
-        path.lineTo(x, y);
-        fillPath.lineTo(x, y);
+      final x = values.length == 1 ? size.width / 2 : i * stepX;
+      final normalized = ((val - min) / range).clamp(0.0, 1.0);
+      final y = (size.height - (normalized * (size.height - 8))) - 4;
+      final pt = Offset(x, y);
+      currentSegment.add(pt);
+      allPoints.add(pt);
+    }
+    if (currentSegment.isNotEmpty) {
+      segments.add(currentSegment);
+    }
+
+    for (final seg in segments) {
+      if (seg.length >= 2) {
+        final path = Path()..moveTo(seg.first.dx, seg.first.dy);
+        final fillPath = Path()
+          ..moveTo(seg.first.dx, size.height)
+          ..lineTo(seg.first.dx, seg.first.dy);
+
+        for (int j = 1; j < seg.length; j++) {
+          path.lineTo(seg[j].dx, seg[j].dy);
+          fillPath.lineTo(seg[j].dx, seg[j].dy);
+        }
+        fillPath
+          ..lineTo(seg.last.dx, size.height)
+          ..close();
+
+        canvas.drawPath(fillPath, fillPaint);
+        canvas.drawPath(path, linePaint);
       }
     }
 
-    fillPath.lineTo(size.width, size.height);
-    fillPath.close();
-
-    // Gambar area fill lembut
-    canvas.drawPath(fillPath, fillPaint);
-
-    // Gambar garis
-    canvas.drawPath(path, linePaint);
-
-    // Gambar titik lingkaran pada data points
+    // Gambar titik lingkaran pada setiap data point yang valid (termasuk titik tunggal di antara null)
     final dotPaint = Paint()..color = color;
     final dotInnerPaint = Paint()..color = Colors.white;
 
-    for (final pt in points) {
+    for (final pt in allPoints) {
       canvas.drawCircle(pt, 3.5, dotPaint);
       canvas.drawCircle(pt, 1.8, dotInnerPaint);
     }
@@ -172,12 +194,12 @@ class TelemetryChartPainter extends CustomPainter {
 /// Widget pembungkus grafik telemetri dengan label sumbu X di bagian bawah
 class TelemetryLineChart extends StatelessWidget {
   final List<String> timeLabels;
-  final List<double> values1;
+  final List<double?> values1;
   final Color color1;
   final double min1;
   final double max1;
 
-  final List<double>? values2;
+  final List<double?>? values2;
   final Color? color2;
   final double? min2;
   final double? max2;

@@ -2,42 +2,62 @@ import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_radius.dart';
 
-/// Card informasi read-only untuk status aktuator dan sistem chamber
+/// Card informasi read-only untuk status aktuator & controller Firmware v2:
+/// - Controller: Mode (AUTO/MANUAL), State (NORMAL/COOLING/HEATING/...), Safety Override, System
+/// - Actuators: LED Heater, Mist Maker, Fan Group (Shared Intake & Exhaust PWM)
 class ChamberStatusCard extends StatelessWidget {
   final String mode;
+  final String ledHeater;
   final String mistMaker;
+  final String fanSpeed;
+  final String controllerState;
+  final bool safetyOverride;
+  final bool physicalOutputsEnabled;
+  final int? mistCooldownRemainingSec;
+  final String system;
+  final String? lastTelemetry;
+
+  // Legacy optional constructor parameters retained only for source compatibility
   final String blower;
   final String intakeFan;
   final String exhaustFan;
-  final String system;
 
   const ChamberStatusCard({
     super.key,
     this.mode = 'AUTO',
+    this.ledHeater = 'OFF',
     this.mistMaker = 'OFF',
-    this.blower = 'ON',
-    this.intakeFan = '60 %',
-    this.exhaustFan = '50 %',
+    String? fanSpeed,
+    this.controllerState = 'NORMAL',
+    this.safetyOverride = false,
+    this.physicalOutputsEnabled = true,
+    this.mistCooldownRemainingSec,
     this.system = 'Online',
-  });
+    this.lastTelemetry,
+    this.blower = 'OFF',
+    this.intakeFan = '0 %',
+    this.exhaustFan = '0 %',
+  }) : fanSpeed = fanSpeed ?? intakeFan;
 
   @override
   Widget build(BuildContext context) {
     return Container(
+      key: const Key('chamber_status_card_v2'),
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: AppRadius.borderMd,
         border: Border.all(
-          color: AppColors.lightBorder,
+          color: safetyOverride
+              ? const Color(0xFFFCA5A5)
+              : AppColors.lightBorder,
           width: 1.0,
         ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Header Card
           const Row(
             children: [
               Icon(
@@ -46,28 +66,29 @@ class ChamberStatusCard extends StatelessWidget {
                 color: AppColors.lightTextPrimary,
               ),
               SizedBox(width: 10),
-              Text(
-                'Chamber Status',
-                style: TextStyle(
-                  fontSize: 15.5,
-                  fontWeight: FontWeight.w700,
-                  color: AppColors.lightTextPrimary,
+              Expanded(
+                child: Text(
+                  'Chamber & Controller Status',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.lightTextPrimary,
+                  ),
                 ),
               ),
             ],
           ),
-
           const SizedBox(height: 18),
-
-          // Layout Status Responsif: 1 kolom saat sempit, 2 kolom saat lebar
           LayoutBuilder(
             builder: (context, constraints) {
-              final isNarrow = constraints.maxWidth < 360;
+              final isNarrow = constraints.maxWidth < 460;
 
-              final col1Children = [
+              final controllerCol = [
                 _buildStatusRow(
                   label: 'Mode',
                   valueWidget: _buildBadge(
+                    key: const Key('chamber_status_mode_value'),
                     text: mode,
                     bgColor: const Color(0xFFF0FDF4),
                     textColor: AppColors.primary,
@@ -76,62 +97,64 @@ class ChamberStatusCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 14),
                 _buildStatusRow(
-                  label: 'Mist Maker',
+                  label: 'Controller State',
                   valueWidget: _buildBadge(
-                    text: mistMaker,
-                    bgColor: mistMaker == 'ON'
-                        ? const Color(0xFFF0FDF4)
+                    key: const Key('chamber_status_controller_state_value'),
+                    text: controllerState,
+                    bgColor: safetyOverride
+                        ? const Color(0xFFFEF2F2)
                         : const Color(0xFFF1F5F9),
-                    textColor: mistMaker == 'ON'
-                        ? AppColors.primary
-                        : AppColors.lightTextSecondary,
-                    borderColor: mistMaker == 'ON'
-                        ? const Color(0xFFBBF7D0)
+                    textColor: safetyOverride
+                        ? const Color(0xFFDC2626)
+                        : AppColors.lightTextPrimary,
+                    borderColor: safetyOverride
+                        ? const Color(0xFFFCA5A5)
                         : const Color(0xFFE2E8F0),
                   ),
                 ),
                 const SizedBox(height: 14),
                 _buildStatusRow(
-                  label: 'Blower',
+                  label: 'Safety Override',
                   valueWidget: _buildBadge(
-                    text: blower,
-                    bgColor: blower == 'ON'
-                        ? const Color(0xFFF0FDF4)
-                        : const Color(0xFFF1F5F9),
-                    textColor: blower == 'ON'
-                        ? AppColors.primary
-                        : AppColors.lightTextSecondary,
-                    borderColor: blower == 'ON'
-                        ? const Color(0xFFBBF7D0)
-                        : const Color(0xFFE2E8F0),
+                    key: const Key('chamber_status_safety_override_value'),
+                    text: safetyOverride ? 'ACTIVE' : 'Normal',
+                    bgColor: safetyOverride
+                        ? const Color(0xFFFEF2F2)
+                        : const Color(0xFFF0FDF4),
+                    textColor: safetyOverride
+                        ? const Color(0xFFDC2626)
+                        : AppColors.primary,
+                    borderColor: safetyOverride
+                        ? const Color(0xFFFCA5A5)
+                        : const Color(0xFFBBF7D0),
                   ),
                 ),
-              ];
-
-              final col2Children = [
-                _buildStatusRow(
-                  label: 'Intake Fan',
-                  valueWidget: Text(
-                    intakeFan,
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.lightTextPrimary,
+                if (!physicalOutputsEnabled) ...[
+                  const SizedBox(height: 14),
+                  _buildStatusRow(
+                    label: 'Outputs',
+                    valueWidget: _buildBadge(
+                      key: const Key('chamber_status_dry_run_value'),
+                      text: 'DRY-RUN (Disabled)',
+                      bgColor: const Color(0xFFFFFBEB),
+                      textColor: const Color(0xFFD97706),
+                      borderColor: const Color(0xFFFDE68A),
                     ),
                   ),
-                ),
-                const SizedBox(height: 14),
-                _buildStatusRow(
-                  label: 'Exhaust Fan',
-                  valueWidget: Text(
-                    exhaustFan,
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.lightTextPrimary,
+                ],
+                if ((mistCooldownRemainingSec ?? 0) > 0) ...[
+                  const SizedBox(height: 14),
+                  _buildStatusRow(
+                    label: 'Mist Cooldown',
+                    valueWidget: _buildBadge(
+                      key: const Key('chamber_status_mist_cooldown_value'),
+                      text: '${mistCooldownRemainingSec}s',
+                      bgColor: const Color(0xFFFFFBEB),
+                      textColor: const Color(0xFFD97706),
+                      borderColor: const Color(0xFFFDE68A),
                     ),
                   ),
-                ),
+                ],
                 const SizedBox(height: 14),
                 _buildStatusRow(
                   label: 'System',
@@ -166,12 +189,78 @@ class ChamberStatusCard extends StatelessWidget {
                 ),
               ];
 
+              final actuatorCol = [
+                _buildStatusRow(
+                  label: 'LED Heater',
+                  valueWidget: _buildBadge(
+                    key: const Key('chamber_status_led_heater_value'),
+                    text: ledHeater,
+                    bgColor: ledHeater == 'ON'
+                        ? const Color(0xFFFEF3C7)
+                        : const Color(0xFFF1F5F9),
+                    textColor: ledHeater == 'ON'
+                        ? const Color(0xFFD97706)
+                        : AppColors.lightTextSecondary,
+                    borderColor: ledHeater == 'ON'
+                        ? const Color(0xFFFDE68A)
+                        : const Color(0xFFE2E8F0),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                _buildStatusRow(
+                  label: 'Mist Maker',
+                  valueWidget: _buildBadge(
+                    key: const Key('chamber_status_mist_maker_value'),
+                    text: mistMaker,
+                    bgColor: mistMaker == 'ON'
+                        ? const Color(0xFFF0FDF4)
+                        : const Color(0xFFF1F5F9),
+                    textColor: mistMaker == 'ON'
+                        ? AppColors.primary
+                        : AppColors.lightTextSecondary,
+                    borderColor: mistMaker == 'ON'
+                        ? const Color(0xFFBBF7D0)
+                        : const Color(0xFFE2E8F0),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                _buildStatusRow(
+                  label: 'Fan Group',
+                  valueWidget: Text(
+                    fanSpeed,
+                    key: const Key('chamber_status_fan_group_value'),
+                    style: const TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: AppColors.lightTextPrimary,
+                    ),
+                  ),
+                ),
+                if (lastTelemetry != null) ...[
+                  const SizedBox(height: 14),
+                  _buildStatusRow(
+                    label: 'Last Telemetry',
+                    valueWidget: Text(
+                      lastTelemetry!,
+                      key: const Key('chamber_status_last_telemetry_value'),
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: AppColors.lightTextSecondary,
+                      ),
+                    ),
+                  ),
+                ],
+              ];
+
               if (isNarrow) {
                 return Column(
                   children: [
-                    ...col1Children,
+                    ...controllerCol,
                     const SizedBox(height: 14),
-                    ...col2Children,
+                    const Divider(height: 1, color: AppColors.lightBorder),
+                    const SizedBox(height: 14),
+                    ...actuatorCol,
                   ],
                 );
               }
@@ -179,9 +268,9 @@ class ChamberStatusCard extends StatelessWidget {
               return Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Expanded(child: Column(children: col1Children)),
-                  const SizedBox(width: 24),
-                  Expanded(child: Column(children: col2Children)),
+                  Expanded(child: Column(children: controllerCol)),
+                  const SizedBox(width: 28),
+                  Expanded(child: Column(children: actuatorCol)),
                 ],
               );
             },
@@ -210,12 +299,13 @@ class ChamberStatusCard extends StatelessWidget {
           ),
         ),
         const SizedBox(width: 8),
-        valueWidget,
+        Flexible(child: valueWidget),
       ],
     );
   }
 
   Widget _buildBadge({
+    Key? key,
     required String text,
     required Color bgColor,
     required Color textColor,
@@ -230,6 +320,7 @@ class ChamberStatusCard extends StatelessWidget {
       ),
       child: Text(
         text,
+        key: key,
         style: TextStyle(
           fontSize: 11.5,
           fontWeight: FontWeight.w700,

@@ -1,874 +1,292 @@
-#include <WiFi.h>
-#include <PubSubClient.h>
-#include <ArduinoJson.h>
+// ==============================================================================
+// GERMINATION CHAMBER — ESP32 FIRMWARE (PROTOTYPE HARDWARE V2)
+// ==============================================================================
+// Hardware Prototype Aktual:
+//   - I2C Bus (GPIO 21 SDA, GPIO 22 SCL) : AHT20 (Temp/RH) & BH1750 (Lux)
+//   - Analog ADC1 (GPIO 34)              : Capacitive Soil Moisture V1.2
+//   - Relay CH1 (GPIO 26)                : DIY Mist Maker / Humidifier
+//   - Relay CH2 (GPIO 27)                : LED Lamp (Supplemental Heater)
+//   - Shared PWM MOSFET (GPIO 18)        : Intake + Exhaust Fan (Single Group)
+//
+// Arsitektur Modular:
+//   - esp32script.ino  : Seluruh konfigurasi terpusat, hardware GPIO/PWM, setup(), loop()
+//   - mqtt_manager.h   : Wi-Fi non-blocking, MQTT client, pub/sub, ACK, backoff
+//   - sensor_manager.h : Driver AHT20, BH1750, Soil Moisture V1.2 & validasi
+//   - auto_evaluator.h : Controller AUTO/MANUAL + Safety Override lokal
+//   - chamber_config.h : Skema NVS v2, CRC32, validasi setpoint/mode/command
+// ==============================================================================
+
+// ==============================================================================
+// 1. KONFIGURASI WI-FI & KREDENSIAL (TERISOLASI DI secrets.h — TIDAK MASUK GIT)
+// ==============================================================================
+#if __has_include("secrets.h")
+#include "secrets.h"
+#else
+#include "secrets.example.h"
+#endif
+
+const char* const WIFI_SSID     = SECRET_WIFI_SSID;
+const char* const WIFI_PASSWORD = SECRET_WIFI_PASSWORD;
+
+// ==============================================================================
+// 2. KONFIGURASI MQTT BROKER & TOPIK
+// ==============================================================================
+const char* const MQTT_BROKER   = SECRET_MQTT_BROKER;
+const int         MQTT_PORT     = SECRET_MQTT_PORT;
+const char* const MQTT_USERNAME = SECRET_MQTT_USERNAME;
+const char* const MQTT_PASSWORD = SECRET_MQTT_PASSWORD;
+
+const char* const TOPIC_TELEMETRY = "GerminationChamber/slave1/data";
+const char* const TOPIC_CONTROL   = "GerminationChamber/slave1/control";
+const char* const TOPIC_SETPOINT  = "GerminationChamber/slave1/setpoint";
+const char* const TOPIC_MODE      = "GerminationChamber/slave1/mode";
+const char* const TOPIC_ACK       = "GerminationChamber/slave1/ack";
+
+// ==============================================================================
+// 3. KONFIGURASI SENSOR & PIN HARDWARE
+// ==============================================================================
+const int PIN_I2C_SDA       = 21;  // Bus I2C SDA (AHT20 & BH1750)
+const int PIN_I2C_SCL       = 22;  // Bus I2C SCL (AHT20 & BH1750)
+const int PIN_SOIL_MOISTURE = 34;  // GPIO 34 (ADC1 input-only, Wi-Fi safe, 12-bit)
+
+#define DEFAULT_SENSOR_MODE SENSOR_SOURCE_PHYSICAL
+
+const unsigned long SENSOR_READ_INTERVAL_MS = 5000; // Interval pembacaan sensor (5 detik)
+
+// ==============================================================================
+// 4. KONFIGURASI AKTUATOR & PWM DRIVER
+// ==============================================================================
+// Aktifkan output GPIO fisik (set false untuk dry-run tanpa menggerakkan relay/MOSFET)
+#define ENABLE_PHYSICAL_ACTUATORS false
+
+// Polaritas Modul Relay 2-Channel 5V Optoisolator:
+// true  = Active-LOW  (LOW = ON, HIGH = OFF) — standar modul relay 5V optoisolator
+// false = Active-HIGH (HIGH = ON, LOW = OFF)
+#define RELAY_ACTIVE_LOW true
+
+// Pemetaan Pin Aktuator Prototype Aktual
+const int PIN_MIST_MAKER = 26; // Relay CH1 — DIY Mist Maker
+const int PIN_LED_HEATER = 27; // Relay CH2 — LED Supplemental Heater
+const int PIN_FAN_PWM    = 18; // Dual MOSFET Trigger Switch — Shared Intake & Exhaust Fan
+
+// Konfigurasi PWM Fan (Dual MOSFET Trigger Switch, Active-HIGH, 5 kHz, 8-bit 0..255)
+const uint32_t FAN_PWM_FREQ_HZ         = 5000;
+const uint8_t  FAN_PWM_RESOLUTION_BITS = 8;
+const uint8_t  FAN_PWM_LEDC_CHANNEL    = 0;
+
+// ==============================================================================
+// 5. KONFIGURASI SISTEM & PEWAKTUAN (TIMING)
+// ==============================================================================
+const unsigned long SERIAL_BAUD_RATE      = 115200;
+const unsigned long TELEMETRY_INTERVAL_MS = 5000;   // Interval pengiriman telemetri (5 detik)
+const unsigned long WIFI_TIMEOUT_MS       = 15000;  // Timeout percobaan Wi-Fi (15 detik)
+const unsigned long WIFI_RETRY_MS         = 10000;  // Cooldown retry Wi-Fi (10 detik)
+const unsigned long MQTT_RETRY_BASE_MS    = 5000;   // Base retry MQTT (5 detik)
+const unsigned long MQTT_RETRY_MAX_MS     = 60000;  // Max backoff MQTT (60 detik)
+
+// ==============================================================================
+// INCLUDES MODUL PENDUKUNG
+// ==============================================================================
+#include <Wire.h>
 #include <Preferences.h>
+#include <Adafruit_AHTX0.h>
+#include <BH1750.h>
 #include "chamber_config.h"
 #include "auto_evaluator.h"
 #include "sensor_manager.h"
+#include "mqtt_manager.h"
 
-// Mode sumber data sensor: SIMULASI (aman / dry-run) vs FISIK (membutuhkan konfirmasi wiring)
-// Default aman: SENSOR_SOURCE_SIMULATED
-SensorDataSource g_sensorSourceMode = SENSOR_SOURCE_SIMULATED;
+// ==============================================================================
+// DEKLARASI STATE SISTEM GLOBAL
+// ==============================================================================
 
-// Konfigurasi adapter sensor perangkat keras fisik (Safety Guard)
-// isHardwareConfigVerified = false memastikan pembacaan fisik tidak mengeksekusi I2C/GPIO liar
-HardwareSensorConfig g_hardwareSensorConfig = getDefaultHardwareSensorConfig();
-
-// State evaluasi kontrol AUTO (RAM only - Dry-Run)
-AutoEvaluatorState g_autoState = getDefaultAutoEvaluatorState();
-AutoDecisionResult g_latestAutoDecision;
-
-// Struct untuk penampung hasil parsing dan validasi payload kontrol
-struct ValidatedActuatorCommand {
-  bool hasMistMaker = false;
-  bool mistMakerVal = false;
-
-  bool hasBlower = false;
-  bool blowerVal = false;
-
-  bool hasIntakeFan = false;
-  int intakeFanVal = 0;
-
-  bool hasExhaustFan = false;
-  int exhaustFanVal = 0;
-
-  bool hasLampu1 = false;
-  bool lampu1Val = false;
-
-  bool hasLampu2 = false;
-  bool lampu2Val = false;
-
-  bool hasLampu3 = false;
-  bool lampu3Val = false;
-
-  bool hasLampu4 = false;
-  bool lampu4Val = false;
-
-  bool hasLampu5 = false;
-  bool lampu5Val = false;
-
-  size_t validFieldCount = 0;
-};
-
-// =====================================================
-// WIFI CONFIGURATION
-// =====================================================
-#if __has_include("wifi_credentials.h")
-  #include "wifi_credentials.h"
-#else
-  #include "wifi_credentials.example.h"
-#endif
-
-const char* ssid = WIFI_SSID;
-const char* password = WIFI_PASSWORD;
-
-// =====================================================
-// MQTT - HIVEMQ
-// =====================================================
-const char* mqtt_server = "broker.hivemq.com";
-const int mqtt_port = 1883;
-
-// ESP32 -> Flutter / MQTT
-const char* topic_data =
-  "GerminationChamber/slave1/data";
-
-// Flutter -> ESP32
-const char* topic_control =
-  "GerminationChamber/slave1/control";
-
-// Backend -> ESP32 (Konfigurasi Setpoint)
-const char* topic_setpoint =
-  "GerminationChamber/slave1/setpoint";
-
-// Backend -> ESP32 (Sinkronisasi Mode Operasi)
-const char* topic_mode =
-  "GerminationChamber/slave1/mode";
-
-// ESP32 -> Backend (Acknowledgment Konfigurasi)
-const char* topic_ack =
-  "GerminationChamber/slave1/ack";
-
-// =====================================================
-// MQTT CLIENT
-// =====================================================
+// Klien Jaringan (Diakses oleh mqtt_manager.h)
 WiFiClient espClient;
 PubSubClient mqttClient(espClient);
 
-// =====================================================
-// TIMER & CONNECTION STATE (NON-BLOCKING)
-// =====================================================
-unsigned long previousMillis = 0;
-const unsigned long interval = 5000; // 5 detik
+// Status & Timer Wi-Fi
+unsigned long g_lastWiFiAttemptMillis = 0;
+unsigned long g_wifiConnectStartMillis = 0;
+bool g_wifiWasConnected = false;
+bool g_wifiIsConnecting = false;
 
-// Wi-Fi Timers & State (Non-blocking)
-unsigned long lastWiFiCheckMillis = 0;
-const unsigned long WIFI_RETRY_INTERVAL = 10000; // Coba reconnect Wi-Fi setiap 10 detik jika terputus
-bool wifiWasConnected = false;
+// Status & Timer MQTT
+unsigned long g_lastMQTTAttemptMillis = 0;
+unsigned long g_mqttRetryInterval = MQTT_RETRY_BASE_MS;
+bool g_mqttWasConnected = false;
 
-// MQTT Timers & Exponential Backoff (Non-blocking)
-unsigned long lastMQTTAttemptMillis = 0;
-const unsigned long MQTT_RETRY_BASE = 5000;       // Interval awal: 5 detik
-const unsigned long MQTT_RETRY_MAX  = 60000;      // Interval maksimal: 60 detik
-unsigned long mqttRetryInterval     = MQTT_RETRY_BASE;
-bool mqttWasConnected = false;
+// Sumber data sensor & konfigurasi hardware
+SensorDataSource g_sensorSourceMode = DEFAULT_SENSOR_MODE;
 
-// =====================================================
-// KONFIGURASI OUTPUT FISIK & PINOUT (FAILSAFE)
-// =====================================================
-// PERINGATAN KESELAMATAN PERANGKAT KERAS:
-// - Default: false (DINONAKTIFKAN).
-// - JANGAN mengaktifkan konstanta ini menjadi true sebelum:
-//   1. Nomor pin GPIO fisik telah ditetapkan dan diverifikasi dengan multimeter/skema.
-//   2. Karakteristik polaritas relay telah diverifikasi (Active-LOW vs Active-HIGH).
-//   3. Driver kipas telah diverifikasi (apakah relay on/off biasa atau modul PWM MOSFET).
-//   4. Menghindari pin I2C default (GPIO 21 SDA & GPIO 22 SCL untuk SHT31 & AS7341).
-//   5. Menghindari Strapping Pins (GPIO 0, 2, 12, 15) dan Flash Pins (GPIO 6-11).
-//   6. Menghindari Input-Only Pins (GPIO 34, 35, 36, 39).
-#define ENABLE_PHYSICAL_ACTUATORS false
+HardwareSensorConfig g_hardwareSensorConfig = {
+  true,                // isHardwareConfigVerified
+  PIN_I2C_SDA,         // i2cSdaPin (GPIO 21)
+  PIN_I2C_SCL,         // i2cSclPin (GPIO 22)
+  100000,              // i2cClockHz (100 kHz)
+  0x38,                // AHT20 I2C address
+  0x23,                // BH1750 I2C address
+  PIN_SOIL_MOISTURE,   // soilMoisturePin (GPIO 34 ADC1)
+  false,               // soilCalibrationEnabled (false = uncalibrated -> null percent)
+  3200,                // soilDryAdc placeholder
+  1300                 // soilWetAdc placeholder
+};
 
-// Konfigurasi polaritas relay / driver aktuator:
-// true  = Active-LOW (Modul relay 5V optoisolator umum: LOW = ON / Kontak Tertutup, HIGH = OFF)
-// false = Active-HIGH (Driver transistor NPN / MOSFET logika standar: HIGH = ON, LOW = OFF)
-#define RELAY_ACTIVE_LOW true
+// Driver sensor fisik
+Adafruit_AHTX0 g_aht20;
+BH1750 g_bh1750;
+bool g_aht20Ready = false;
+bool g_bh1750Ready = false;
 
-// Pemetaan pin GPIO fisik (Nilai -1 berarti pin belum ditetapkan / belum terpasang)
-// PENTING: Jangan mengisi nomor pin acak atau berasumsi tanpa dokumen skema resmi!
-const int PIN_MIST_MAKER  = -1;
-const int PIN_BLOWER      = -1;
-const int PIN_INTAKE_FAN  = -1; // Memerlukan konfirmasi: Relay Digital vs PWM LEDC
-const int PIN_EXHAUST_FAN = -1; // Memerlukan konfirmasi: Relay Digital vs PWM LEDC
-const int PIN_LAMPU_1     = -1;
-const int PIN_LAMPU_2     = -1;
-const int PIN_LAMPU_3     = -1;
-const int PIN_LAMPU_4     = -1;
-const int PIN_LAMPU_5     = -1;
+// State controller, safety, aktuator, dan deduplikasi command
+AutoEvaluatorState  g_controllerState    = getDefaultAutoEvaluatorState();
+AutoDecisionResult  g_latestDecision;
+AutoActuatorTargets g_activeActuators    = getDefaultSafeActuatorTargets(); // Output fisik terapan (OFF/0% saat dry-run)
+AutoActuatorTargets g_requestedActuators = getDefaultSafeActuatorTargets(); // Target yang diminta controller
+AutoActuatorTargets g_manualTargets      = getDefaultSafeActuatorTargets();
+AutoSensorSnapshot  g_latestSensorSnap;
+bool                g_hasSensorSample = false;
 
-// =====================================================
-// STATUS TARGET AKTUATOR
-// Nilai awal semua OFF / 0 (Kondisi aman saat startup)
-// =====================================================
-bool mistMaker = false;
-bool blower = false;
-int intakeFan = 0;
-int exhaustFan = 0;
-bool lampu1 = false;
-bool lampu2 = false;
-bool lampu3 = false;
-bool lampu4 = false;
-bool lampu5 = false;
+CommandDeduplicator g_commandDeduplicator;
 
-// Helper untuk konversi status aktif ke level logika tegangan GPIO
+// NVS & Konfigurasi Chamber Aktif
+Preferences preferences;
+ChamberConfig activeChamberConfig;
+
+// Timer periodik
+unsigned long previousTelemetryMillis = 0;
+
+// ==============================================================================
+// HARDWARE ACTUATOR LAYER (RELAY CH1/CH2 + SHARED FAN PWM GPIO18)
+// ==============================================================================
+
 inline uint8_t relayLevel(bool isActive) {
-  if (RELAY_ACTIVE_LOW) {
-    return isActive ? LOW : HIGH;
-  } else {
-    return isActive ? HIGH : LOW;
-  }
+  return resolveRelayGpioLevel(isActive, RELAY_ACTIVE_LOW) ? HIGH : LOW;
 }
 
-// =====================================================
-// FUNGSI 1: INISIALISASI PIN AMAN (STARTUP FAILSAFE)
-// =====================================================
+inline void writeRelayPinSafe(int pin, bool logicalOn) {
+  // Saat dry-run, selalu paksa level OFF agar tidak pernah mengaktifkan relay fisik
+  const bool effectiveOn = ENABLE_PHYSICAL_ACTUATORS ? logicalOn : false;
+  digitalWrite(pin, relayLevel(effectiveOn));
+}
+
+inline void writeFanPwmDuty(uint8_t speedPercent) {
+  if (!ENABLE_PHYSICAL_ACTUATORS) {
+    digitalWrite(PIN_FAN_PWM, LOW);
+    return;
+  }
+  uint32_t duty = computeFanPwmDuty(speedPercent);
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcWrite(PIN_FAN_PWM, duty);
+#else
+  ledcWrite(FAN_PWM_LEDC_CHANNEL, duty);
+#endif
+}
+
+void latchSafeActuatorPinsEarly() {
+  g_activeActuators    = getDefaultSafeActuatorTargets();
+  g_requestedActuators = getDefaultSafeActuatorTargets();
+  g_manualTargets      = getDefaultSafeActuatorTargets();
+
+  // SELALU latch semua pin aktuator ke kondisi OFF/0% sedini mungkin (baik dry-run maupun fisik aktif)
+  // untuk mencegah floating state atau glitch relay saat boot.
+  // Polaritas Active-LOW: HIGH = OFF; MOSFET Fan Active-HIGH: LOW = 0% OFF.
+  const uint8_t offLvl = relayLevel(false);
+  digitalWrite(PIN_MIST_MAKER, offLvl);
+  pinMode(PIN_MIST_MAKER, OUTPUT);
+  digitalWrite(PIN_MIST_MAKER, offLvl);
+
+  digitalWrite(PIN_LED_HEATER, offLvl);
+  pinMode(PIN_LED_HEATER, OUTPUT);
+  digitalWrite(PIN_LED_HEATER, offLvl);
+
+  // Pastikan gate MOSFET Fan berada pada LOW (0%); jangan aktifkan PWM di dry-run
+  digitalWrite(PIN_FAN_PWM, LOW);
+  pinMode(PIN_FAN_PWM, OUTPUT);
+  digitalWrite(PIN_FAN_PWM, LOW);
+}
+
 void setupSafeActuatorPins() {
   Serial.println();
   Serial.println("====================================");
-  Serial.println(" INISIALISASI STATUS AKTUATOR");
+  Serial.println(" INISIALISASI AKTUATOR (SAFE START)");
   Serial.println("====================================");
 
+  latchSafeActuatorPinsEarly();
+
   if (!ENABLE_PHYSICAL_ACTUATORS) {
-    Serial.println("Mode: SIMULASI MEMORI (ENABLE_PHYSICAL_ACTUATORS = false)");
-    Serial.println("GPIO fisik tidak diaktifkan untuk keamanan perangkat.");
+    Serial.println("Mode: DRY-RUN AMAN (ENABLE_PHYSICAL_ACTUATORS = false)");
+    Serial.printf("Polaritas Relay          : %s\n", RELAY_ACTIVE_LOW ? "Active-LOW (HIGH=OFF)" : "Active-HIGH (LOW=OFF)");
+    Serial.printf("GPIO %d (Mist Maker CH1) : LATCHED OFF (%s)\n", PIN_MIST_MAKER, RELAY_ACTIVE_LOW ? "HIGH" : "LOW");
+    Serial.printf("GPIO %d (LED Heater CH2) : LATCHED OFF (%s)\n", PIN_LED_HEATER, RELAY_ACTIVE_LOW ? "HIGH" : "LOW");
+    Serial.printf("GPIO %d (Fan Shared PWM) : LATCHED LOW (PWM DISABLED)\n", PIN_FAN_PWM);
     Serial.println("====================================");
     return;
   }
 
   Serial.println("Mode: FISIK AKTIF (ENABLE_PHYSICAL_ACTUATORS = true)");
-  Serial.print("Polaritas Relay: ");
-  Serial.println(RELAY_ACTIVE_LOW ? "Active-LOW (LOW = ON, HIGH = OFF)" : "Active-HIGH (HIGH = ON, LOW = OFF)");
+  Serial.printf("Polaritas Relay : %s\n", RELAY_ACTIVE_LOW ? "Active-LOW" : "Active-HIGH");
 
-  const int pinList[] = {
-    PIN_MIST_MAKER, PIN_BLOWER, PIN_INTAKE_FAN, PIN_EXHAUST_FAN,
-    PIN_LAMPU_1, PIN_LAMPU_2, PIN_LAMPU_3, PIN_LAMPU_4, PIN_LAMPU_5
-  };
-  const size_t totalPins = sizeof(pinList) / sizeof(pinList[0]);
+  // Inisialisasi LEDC PWM untuk Shared Fan MOSFET (GPIO 18) pada duty 0%
+#if defined(ESP_ARDUINO_VERSION_MAJOR) && ESP_ARDUINO_VERSION_MAJOR >= 3
+  ledcAttach(PIN_FAN_PWM, FAN_PWM_FREQ_HZ, FAN_PWM_RESOLUTION_BITS);
+#else
+  ledcSetup(FAN_PWM_LEDC_CHANNEL, FAN_PWM_FREQ_HZ, FAN_PWM_RESOLUTION_BITS);
+  ledcAttachPin(PIN_FAN_PWM, FAN_PWM_LEDC_CHANNEL);
+#endif
+  writeFanPwmDuty(0);
 
-  // Failsafe: Set semua pin ke kondisi MATI / OFF segera saat startup
-  const uint8_t safeOffLevel = relayLevel(false);
-
-  for (size_t i = 0; i < totalPins; i++) {
-    int p = pinList[i];
-    if (p >= 0) {
-      pinMode(p, OUTPUT);
-      digitalWrite(p, safeOffLevel);
-      Serial.print("Pin GPIO ");
-      Serial.print(p);
-      Serial.println(" diinisialisasi ke status OFF.");
-    }
-  }
-
-  Serial.println("Seluruh pin terpasang telah diset ke kondisi aman (OFF).");
+  Serial.printf("GPIO %d (Mist Maker CH1) : OFF\n", PIN_MIST_MAKER);
+  Serial.printf("GPIO %d (LED Heater CH2) : OFF\n", PIN_LED_HEATER);
+  Serial.printf("GPIO %d (Fan Shared PWM) : 0%% (%u Hz, %u-bit)\n",
+                PIN_FAN_PWM, (unsigned int)FAN_PWM_FREQ_HZ, (unsigned int)FAN_PWM_RESOLUTION_BITS);
   Serial.println("====================================");
 }
 
-// =====================================================
-// FUNGSI 2: PARSER & VALIDASI PAYLOAD KONTROL MQTT
-// =====================================================
-bool parseAndValidateControlMessage(
-  const String& message,
-  ValidatedActuatorCommand& cmd,
-  String& errorReason
-) {
-  cmd = ValidatedActuatorCommand();
+void applyPhysicalOutputs(const AutoActuatorTargets& targets) {
+  g_requestedActuators = targets;
+  g_activeActuators    = resolveAppliedActuators(targets, ENABLE_PHYSICAL_ACTUATORS);
 
-  StaticJsonDocument<512> doc;
-  DeserializationError jsonErr = deserializeJson(doc, message);
-
-  if (jsonErr) {
-    errorReason = String("JSON parse error: ") + jsonErr.c_str();
-    return false;
-  }
-
-  if (!doc.is<JsonObject>()) {
-    errorReason = "Payload root harus berupa JSON Object";
-    return false;
-  }
-
-  JsonObject root = doc.as<JsonObject>();
-
-  if (root.size() == 0) {
-    errorReason = "Payload JSON object kosong";
-    return false;
-  }
-
-  // 1. Validasi keamanan ketat: Tolak payload jika memuat field yang tidak dikenal
-  for (JsonPair kv : root) {
-    const char* key = kv.key().c_str();
-    if (strcmp(key, "mist_maker") != 0 &&
-        strcmp(key, "blower") != 0 &&
-        strcmp(key, "intakefan") != 0 &&
-        strcmp(key, "exhaustfan") != 0 &&
-        strcmp(key, "lampu1") != 0 &&
-        strcmp(key, "lampu2") != 0 &&
-        strcmp(key, "lampu3") != 0 &&
-        strcmp(key, "lampu4") != 0 &&
-        strcmp(key, "lampu5") != 0) {
-      errorReason = String("Field tidak dikenal atau tidak didukung: '") + key + "'";
-      return false;
-    }
-  }
-
-  // 2. Mist Maker (harus boolean true/false)
-  if (root.containsKey("mist_maker")) {
-    JsonVariant v = root["mist_maker"];
-    if (!v.is<bool>()) {
-      errorReason = "Field 'mist_maker' harus bernilai boolean (true/false)";
-      return false;
-    }
-    cmd.hasMistMaker = true;
-    cmd.mistMakerVal = v.as<bool>();
-    cmd.validFieldCount++;
-  }
-
-  // 3. Blower (harus boolean true/false)
-  if (root.containsKey("blower")) {
-    JsonVariant v = root["blower"];
-    if (!v.is<bool>()) {
-      errorReason = "Field 'blower' harus bernilai boolean (true/false)";
-      return false;
-    }
-    cmd.hasBlower = true;
-    cmd.blowerVal = v.as<bool>();
-    cmd.validFieldCount++;
-  }
-
-  // 4. Intake Fan (harus integer bulat 0-100)
-  if (root.containsKey("intakefan")) {
-    JsonVariant v = root["intakefan"];
-    if (v.is<bool>() || !v.is<int>()) {
-      errorReason = "Field 'intakefan' harus bernilai integer (0-100)";
-      return false;
-    }
-    if (v.is<float>() && (v.as<float>() != (float)v.as<int>())) {
-      errorReason = "Field 'intakefan' harus bernilai integer bulat tanpa desimal";
-      return false;
-    }
-    int rawVal = v.as<int>();
-    if (rawVal < 0 || rawVal > 100) {
-      errorReason = "Field 'intakefan' di luar rentang sah (0-100)";
-      return false;
-    }
-    cmd.hasIntakeFan = true;
-    cmd.intakeFanVal = rawVal;
-    cmd.validFieldCount++;
-  }
-
-  // 5. Exhaust Fan (harus integer bulat 0-100)
-  if (root.containsKey("exhaustfan")) {
-    JsonVariant v = root["exhaustfan"];
-    if (v.is<bool>() || !v.is<int>()) {
-      errorReason = "Field 'exhaustfan' harus bernilai integer (0-100)";
-      return false;
-    }
-    if (v.is<float>() && (v.as<float>() != (float)v.as<int>())) {
-      errorReason = "Field 'exhaustfan' harus bernilai integer bulat tanpa desimal";
-      return false;
-    }
-    int rawVal = v.as<int>();
-    if (rawVal < 0 || rawVal > 100) {
-      errorReason = "Field 'exhaustfan' di luar rentang sah (0-100)";
-      return false;
-    }
-    cmd.hasExhaustFan = true;
-    cmd.exhaustFanVal = rawVal;
-    cmd.validFieldCount++;
-  }
-
-  // 6. Lampu 1 sampai 5 (masing-masing harus boolean true/false)
-  if (root.containsKey("lampu1")) {
-    JsonVariant v = root["lampu1"];
-    if (!v.is<bool>()) { errorReason = "Field 'lampu1' harus bernilai boolean (true/false)"; return false; }
-    cmd.hasLampu1 = true; cmd.lampu1Val = v.as<bool>(); cmd.validFieldCount++;
-  }
-  if (root.containsKey("lampu2")) {
-    JsonVariant v = root["lampu2"];
-    if (!v.is<bool>()) { errorReason = "Field 'lampu2' harus bernilai boolean (true/false)"; return false; }
-    cmd.hasLampu2 = true; cmd.lampu2Val = v.as<bool>(); cmd.validFieldCount++;
-  }
-  if (root.containsKey("lampu3")) {
-    JsonVariant v = root["lampu3"];
-    if (!v.is<bool>()) { errorReason = "Field 'lampu3' harus bernilai boolean (true/false)"; return false; }
-    cmd.hasLampu3 = true; cmd.lampu3Val = v.as<bool>(); cmd.validFieldCount++;
-  }
-  if (root.containsKey("lampu4")) {
-    JsonVariant v = root["lampu4"];
-    if (!v.is<bool>()) { errorReason = "Field 'lampu4' harus bernilai boolean (true/false)"; return false; }
-    cmd.hasLampu4 = true; cmd.lampu4Val = v.as<bool>(); cmd.validFieldCount++;
-  }
-  if (root.containsKey("lampu5")) {
-    JsonVariant v = root["lampu5"];
-    if (!v.is<bool>()) { errorReason = "Field 'lampu5' harus bernilai boolean (true/false)"; return false; }
-    cmd.hasLampu5 = true; cmd.lampu5Val = v.as<bool>(); cmd.validFieldCount++;
-  }
-
-  if (cmd.validFieldCount == 0) {
-    errorReason = "Tidak ada field perintah yang valid atau dikenali dalam payload";
-    return false;
-  }
-
-  return true;
+  // Selalu gunakan helper konsisten; saat dry-run, semua GPIO dipaksa tetap pada level aman OFF/LOW
+  writeRelayPinSafe(PIN_MIST_MAKER, g_activeActuators.mistMaker);
+  writeRelayPinSafe(PIN_LED_HEATER, g_activeActuators.ledHeater);
+  writeFanPwmDuty(g_activeActuators.fanSpeed);
 }
 
-// =====================================================
-// FUNGSI 3: UPDATE TARGET STATUS AKTUATOR
-// =====================================================
-void updateActuatorTargets(const ValidatedActuatorCommand& cmd) {
-  if (cmd.hasMistMaker)  mistMaker  = cmd.mistMakerVal;
-  if (cmd.hasBlower)     blower     = cmd.blowerVal;
-  if (cmd.hasIntakeFan)  intakeFan  = cmd.intakeFanVal;
-  if (cmd.hasExhaustFan) exhaustFan = cmd.exhaustFanVal;
-  if (cmd.hasLampu1)     lampu1     = cmd.lampu1Val;
-  if (cmd.hasLampu2)     lampu2     = cmd.lampu2Val;
-  if (cmd.hasLampu3)     lampu3     = cmd.lampu3Val;
-  if (cmd.hasLampu4)     lampu4     = cmd.lampu4Val;
-  if (cmd.hasLampu5)     lampu5     = cmd.lampu5Val;
-}
+// ==============================================================================
+// MANAJEMEN KONFIGURASI CHAMBER & PERSISTENSI NVS (CRC32)
+// ==============================================================================
 
-// =====================================================
-// FUNGSI 4: PENERAPAN OUTPUT KE GPIO FISIK
-// =====================================================
-void applyPhysicalOutputs() {
-  if (!ENABLE_PHYSICAL_ACTUATORS) {
-    // Mode aman: tidak menyentuh pin hardware
-    return;
-  }
-
-  // Terapkan ke pin relay / driver yang telah terdefinisi (pin >= 0)
-  if (PIN_MIST_MAKER >= 0) digitalWrite(PIN_MIST_MAKER, relayLevel(mistMaker));
-  if (PIN_BLOWER >= 0)     digitalWrite(PIN_BLOWER, relayLevel(blower));
-
-  if (PIN_LAMPU_1 >= 0)    digitalWrite(PIN_LAMPU_1, relayLevel(lampu1));
-  if (PIN_LAMPU_2 >= 0)    digitalWrite(PIN_LAMPU_2, relayLevel(lampu2));
-  if (PIN_LAMPU_3 >= 0)    digitalWrite(PIN_LAMPU_3, relayLevel(lampu3));
-  if (PIN_LAMPU_4 >= 0)    digitalWrite(PIN_LAMPU_4, relayLevel(lampu4));
-  if (PIN_LAMPU_5 >= 0)    digitalWrite(PIN_LAMPU_5, relayLevel(lampu5));
-
-  // Kontrol Kipas:
-  // Catatan: Kipas 12V DC umumnya dikontrol dengan modul MOSFET PWM atau Relay.
-  // Jika pin kipas diset sebagai Relay Digital: speed > 0 dianggap ON, 0 = OFF.
-  // Jika rangkaian fisik mendukung PWM (misal ESP32 LEDC), fungsi ledcWrite dapat diterapkan setelah verifikasi.
-  if (PIN_INTAKE_FAN >= 0) {
-    digitalWrite(PIN_INTAKE_FAN, relayLevel(intakeFan > 0));
-  }
-  if (PIN_EXHAUST_FAN >= 0) {
-    digitalWrite(PIN_EXHAUST_FAN, relayLevel(exhaustFan > 0));
-  }
-}
-
-// =====================================================
-// FUNGSI 5: CETAK DEBUG STATUS AKTUATOR
-// =====================================================
-void printActuatorStatus() {
-  Serial.println();
-  Serial.println("--------- STATUS AKTUATOR ---------");
-  Serial.print("Mist Maker  : "); Serial.println(mistMaker ? "ON" : "OFF");
-  Serial.print("Blower      : "); Serial.println(blower ? "ON" : "OFF");
-  Serial.print("Intake Fan  : "); Serial.print(intakeFan); Serial.println(" %");
-  Serial.print("Exhaust Fan : "); Serial.print(exhaustFan); Serial.println(" %");
-  Serial.print("Lampu 1     : "); Serial.println(lampu1 ? "ON" : "OFF");
-  Serial.print("Lampu 2     : "); Serial.println(lampu2 ? "ON" : "OFF");
-  Serial.print("Lampu 3     : "); Serial.println(lampu3 ? "ON" : "OFF");
-  Serial.print("Lampu 4     : "); Serial.println(lampu4 ? "ON" : "OFF");
-  Serial.print("Lampu 5     : "); Serial.println(lampu5 ? "ON" : "OFF");
-  Serial.print("Mode Fisik  : ");
-  Serial.println(ENABLE_PHYSICAL_ACTUATORS ? "AKTIF KE GPIO" : "SIMULASI MEMORI (PIN FISIK OFF)");
-  Serial.println("-----------------------------------");
-}
-
-// =====================================================
-// NON-BLOCKING WIFI HANDLER
-// =====================================================
-void maintainWiFiConnection(unsigned long currentMillis) {
-
-  wl_status_t status = WiFi.status();
-
-  if (status == WL_CONNECTED) {
-    if (!wifiWasConnected) {
-      wifiWasConnected = true;
-      Serial.println();
-      Serial.println("====================================");
-      Serial.println(" WIFI CONNECTED");
-      Serial.println("====================================");
-      Serial.print("SSID       : ");
-      Serial.println(WiFi.SSID());
-      Serial.print("IP Address : ");
-      Serial.println(WiFi.localIP());
-      Serial.print("RSSI       : ");
-      Serial.print(WiFi.RSSI());
-      Serial.println(" dBm");
-      Serial.println("====================================");
-    }
-    return;
-  }
-
-  // Deteksi transisi dari terhubung menjadi terputus
-  if (wifiWasConnected) {
-    wifiWasConnected = false;
-    Serial.println();
-    Serial.println("[WIFI] Koneksi Wi-Fi terputus!");
-  }
-
-  // Batasi frekuensi percobaan reconnect agar tidak membanjiri modul Wi-Fi
-  if (lastWiFiCheckMillis != 0 && (currentMillis - lastWiFiCheckMillis < WIFI_RETRY_INTERVAL)) {
-    return;
-  }
-
-  lastWiFiCheckMillis = currentMillis;
-
-  Serial.println();
-  Serial.println("====================================");
-  Serial.println(" CONNECTING WIFI (NON-BLOCKING)");
-  Serial.println("====================================");
-  Serial.print("SSID : ");
-  Serial.println(ssid);
-
-  WiFi.mode(WIFI_STA);
-  WiFi.begin(ssid, password);
-}
-
-
-// Forward declarations untuk NVS & Konfigurasi Chamber
-extern ChamberConfig activeChamberConfig;
-bool updateChamberConfig(const ChamberConfig& candidate, String& outError);
-void printChamberConfig(const ChamberConfig& cfg);
-
-// =====================================================
-// PENGIRIMAN ACKNOWLEDGMENT (ACK) KONFIGURASI KE BACKEND
-// =====================================================
-void sendSetpointAck(uint32_t version, bool accepted, bool persistedNvs, const char* errorReason) {
-  if (!mqttClient.connected()) {
-    Serial.println("[ACK] Gagal mengirim ACK: MQTT tidak terhubung.");
-    return;
-  }
-
-  JsonDocument doc;
-  doc["slaveKey"] = activeChamberConfig.slaveKey;
-  doc["type"] = "SETPOINT_ACK";
-  doc["version"] = version;
-  doc["accepted"] = accepted;
-  doc["persistedNvs"] = persistedNvs;
-  if (!accepted && errorReason != nullptr && strlen(errorReason) > 0) {
-    doc["errorReason"] = errorReason;
-  }
-  doc["timestamp"] = (uint32_t)(millis() / 1000);
-
-  char buf[384];
-  size_t len = serializeJson(doc, buf, sizeof(buf));
-  bool res = mqttClient.publish(topic_ack, buf, len);
-  if (res) {
-    Serial.printf("[ACK TERKIRIM] Topik: %s, Versi: %u, Accepted: %s\n", topic_ack, version, accepted ? "true" : "false");
-  } else {
-    Serial.printf("[ACK GAGAL] Tidak dapat mempublikasikan ACK ke %s\n", topic_ack);
-  }
-}
-
-// =====================================================
-// PENGIRIMAN ACKNOWLEDGMENT (ACK) MODE KE BACKEND (TAHAP 4)
-// =====================================================
-void sendModeAck(uint32_t version, const char* modeStr, bool accepted, bool persistedNvs, const char* errorReason) {
-  if (!mqttClient.connected()) {
-    Serial.println("[ACK] Gagal mengirim MODE_ACK: MQTT tidak terhubung.");
-    return;
-  }
-
-  JsonDocument doc;
-  doc["slaveKey"] = activeChamberConfig.slaveKey;
-  doc["type"] = "MODE_ACK";
-  doc["mode"] = modeStr;
-  doc["version"] = version;
-  doc["accepted"] = accepted;
-  doc["persistedNvs"] = persistedNvs;
-  if (!accepted && errorReason != nullptr && strlen(errorReason) > 0) {
-    doc["errorReason"] = errorReason;
-  }
-  doc["timestamp"] = (uint32_t)(millis() / 1000);
-
-  char buf[384];
-  size_t len = serializeJson(doc, buf, sizeof(buf));
-  bool res = mqttClient.publish(topic_ack, buf, len);
-  if (res) {
-    Serial.printf("[MODE_ACK TERKIRIM] Topik: %s, Versi: %u, Mode: %s, Accepted: %s, Persisted: %s\n",
-                  topic_ack, version, modeStr, accepted ? "true" : "false", persistedNvs ? "true" : "false");
-  } else {
-    Serial.printf("[MODE_ACK GAGAL] Tidak dapat mempublikasikan MODE_ACK ke %s\n", topic_ack);
-  }
-}
-
-// =====================================================
-// MQTT CALLBACK
-// Menerima kontrol, setpoint, atau mode dari Backend / Flutter
-// =====================================================
-void mqttCallback(
-  char* topic,
-  byte* payload,
-  unsigned int length
-) {
-
-  Serial.println();
-  Serial.println("====================================");
-  Serial.println(" MQTT MESSAGE RECEIVED");
-  Serial.println("====================================");
-
-  Serial.print("Topic : ");
-  Serial.println(topic);
-
-  String message = "";
-  for (unsigned int i = 0; i < length; i++) {
-    message += (char)payload[i];
-  }
-
-  // 1. Tangani pesan konfigurasi setpoint
-  if (strcmp(topic, topic_setpoint) == 0) {
-    Serial.println();
-    Serial.println("====================================");
-    Serial.println(" SETPOINT CONFIG RECEIVED");
-    Serial.println("====================================");
-    Serial.print("Data  : ");
-    Serial.println(message);
-
-    ChamberConfig candidate = activeChamberConfig;
-    char errBuf[128] = {0};
-    uint32_t incomingVersion = 0;
-
-    if (!parseAndValidateSetpointPayload(message.c_str(), activeChamberConfig, candidate, errBuf, sizeof(errBuf), incomingVersion)) {
-      Serial.println();
-      Serial.println("[SETPOINT DITOLAK] Validasi payload gagal:");
-      Serial.print("Alasan: ");
-      Serial.println(errBuf);
-      Serial.println("[ATOMIC PROTECTION] Konfigurasi aktif di RAM tidak diubah.");
-      sendSetpointAck(incomingVersion, false, false, errBuf);
-      return;
-    }
-
-    String saveErr;
-    if (!updateChamberConfig(candidate, saveErr)) {
-      Serial.println();
-      Serial.println("[SETPOINT DITOLAK] Gagal simpan ke NVS:");
-      Serial.print("Alasan: ");
-      Serial.println(saveErr);
-      Serial.println("[ATOMIC PROTECTION] Konfigurasi aktif di RAM tidak diubah.");
-      sendSetpointAck(incomingVersion, false, false, saveErr.c_str());
-      return;
-    }
-
-    Serial.println();
-    Serial.printf("[SETPOINT DITERAPKAN] Konfigurasi v%u berhasil disimpan ke NVS & RAM.\n", candidate.configVersion);
-    printChamberConfig(activeChamberConfig);
-    sendSetpointAck(candidate.configVersion, true, true, "");
-    return;
-  }
-
-  // 2. Tangani pesan sinkronisasi mode operasi (AUTO / MANUAL) (Tahap 4)
-  if (strcmp(topic, topic_mode) == 0) {
-    Serial.println();
-    Serial.println("====================================");
-    Serial.println(" OPERATING MODE RECEIVED");
-    Serial.println("====================================");
-    Serial.print("Data  : ");
-    Serial.println(message);
-
-    uint8_t newMode = MODE_MANUAL;
-    uint32_t incomingVersion = 0;
-    bool isIdempotentSame = false;
-    char errBuf[128] = {0};
-
-    if (!parseAndValidateModePayload(message.c_str(), activeChamberConfig, newMode, incomingVersion, isIdempotentSame, errBuf, sizeof(errBuf))) {
-      Serial.println();
-      Serial.println("[MODE DITOLAK] Validasi payload gagal:");
-      Serial.print("Alasan: ");
-      Serial.println(errBuf);
-      Serial.println("[ATOMIC PROTECTION] Mode aktif di RAM tidak diubah.");
-      const char* mStr = (newMode == MODE_AUTO) ? "auto" : "manual";
-      sendModeAck(incomingVersion, mStr, false, false, errBuf);
-      return;
-    }
-
-    const char* mStr = (newMode == MODE_AUTO) ? "auto" : "manual";
-
-    // Jika pesan idempoten (versi sama dan mode sama), lewati penulisan NVS
-    if (isIdempotentSame) {
-      Serial.println();
-      Serial.printf("[MODE IDEMPOTEN] Versi v%u dan mode '%s' sudah aktif. Lewati penulisan NVS.\n", incomingVersion, mStr);
-      sendModeAck(incomingVersion, mStr, true, true, "");
-      return;
-    }
-
-    // Bangun kandidat konfigurasi baru
-    ChamberConfig candidate = activeChamberConfig;
-    candidate.operatingMode = newMode;
-    candidate.modeVersion = incomingVersion;
-    candidate.status = CONFIG_STATUS_CONFIRMED;
-
-    String saveErr;
-    if (!updateChamberConfig(candidate, saveErr)) {
-      Serial.println();
-      Serial.println("[MODE DITOLAK] Gagal simpan ke NVS:");
-      Serial.print("Alasan: ");
-      Serial.println(saveErr);
-      Serial.println("[ATOMIC PROTECTION] Mode aktif di RAM tidak diubah.");
-      sendModeAck(incomingVersion, mStr, false, false, saveErr.c_str());
-      return;
-    }
-
-    Serial.println();
-    Serial.printf("[MODE DITERAPKAN] Mode '%s' v%u berhasil disimpan ke NVS & RAM.\n", mStr, candidate.modeVersion);
-    printChamberConfig(activeChamberConfig);
-    sendModeAck(candidate.modeVersion, mStr, true, true, "");
-    return;
-  }
-
-  // 3. Tangani pesan kontrol aktuator manual
-  if (strcmp(topic, topic_control) == 0) {
-    Serial.print("Data  : ");
-    Serial.println(message);
-
-    ValidatedActuatorCommand cmd;
-    String errorReason = "";
-
-    if (!parseAndValidateControlMessage(message, cmd, errorReason)) {
-      Serial.println();
-      Serial.println("[KONTROL DITOLAK] Validasi payload gagal:");
-      Serial.print("Alasan: ");
-      Serial.println(errorReason);
-      Serial.println("Status aktuator tidak diubah (atomic protection).");
-      return;
-    }
-
-    // Terapkan perubahan target perintah tervalidasi
-    updateActuatorTargets(cmd);
-
-    // Terapkan ke pin GPIO fisik jika diaktifkan
-    applyPhysicalOutputs();
-
-    // Tampilkan status terkini
-    printActuatorStatus();
-    return;
-  }
-
-  Serial.println("[MQTT] Pesan diabaikan: topik tidak dikenali.");
-}
-
-
-// =====================================================
-// NON-BLOCKING MQTT HANDLER (DENGAN EXPONENTIAL BACKOFF)
-// =====================================================
-void maintainMQTTConnection(unsigned long currentMillis) {
-
-  // Hanya jalankan proses MQTT jika Wi-Fi sudah terhubung
-  if (WiFi.status() != WL_CONNECTED) {
-    if (mqttWasConnected) {
-      mqttWasConnected = false;
-    }
-    return;
-  }
-
-  if (mqttClient.connected()) {
-    if (!mqttWasConnected) {
-      mqttWasConnected = true;
-      mqttRetryInterval = MQTT_RETRY_BASE; // Reset interval backoff saat berhasil terhubung
-      Serial.println();
-      Serial.println("====================================");
-      Serial.println(" MQTT CONNECTED");
-      Serial.println("====================================");
-
-      mqttClient.subscribe(topic_control);
-      mqttClient.subscribe(topic_setpoint);
-      mqttClient.subscribe(topic_mode);
-
-      Serial.println("MQTT READY");
-      Serial.print("Publish   : ");
-      Serial.println(topic_data);
-      Serial.print("Subscribe : ");
-      Serial.print(topic_control);
-      Serial.print(", ");
-      Serial.print(topic_setpoint);
-      Serial.print(", ");
-      Serial.println(topic_mode);
-      Serial.println("====================================");
-    }
-    return;
-  }
-
-  // Deteksi transisi dari terhubung menjadi terputus
-  if (mqttWasConnected) {
-    mqttWasConnected = false;
-    Serial.println();
-    Serial.println("[MQTT] Koneksi MQTT terputus!");
-  }
-
-  // Batasi percobaan reconnect berdasarkan interval backoff saat ini
-  if (lastMQTTAttemptMillis != 0 && (currentMillis - lastMQTTAttemptMillis < mqttRetryInterval)) {
-    return;
-  }
-
-  lastMQTTAttemptMillis = currentMillis;
-
-  Serial.println();
-  Serial.println("====================================");
-  Serial.println(" CONNECTING HIVEMQ (NON-BLOCKING)");
-  Serial.println("====================================");
-
-  String clientId = "ESP32_Germination_";
-  uint64_t chipId = ESP.getEfuseMac();
-  clientId += String((uint32_t)(chipId & 0xFFFFFFFF), HEX);
-
-  Serial.print("Client ID : ");
-  Serial.println(clientId);
-  Serial.print("Broker    : ");
-  Serial.println(mqtt_server);
-  Serial.print("Port      : ");
-  Serial.println(mqtt_port);
-  Serial.print("Connecting... ");
-
-  // Mencoba koneksi 1 kali secara non-blocking (tanpa while loop blocking)
-  if (mqttClient.connect(clientId.c_str())) {
-
-    Serial.println("CONNECTED");
-    mqttWasConnected = true;
-    mqttRetryInterval = MQTT_RETRY_BASE; // Reset backoff ke nilai dasar
-
-    mqttClient.subscribe(topic_control);
-    mqttClient.subscribe(topic_setpoint);
-    mqttClient.subscribe(topic_mode);
-
-    Serial.println("MQTT READY");
-    Serial.print("Publish   : ");
-    Serial.println(topic_data);
-    Serial.print("Subscribe : ");
-    Serial.print(topic_control);
-    Serial.print(", ");
-    Serial.print(topic_setpoint);
-    Serial.print(", ");
-    Serial.println(topic_mode);
-    Serial.println("====================================");
-
-  } else {
-
-    Serial.println("FAILED");
-    Serial.print("MQTT State : ");
-    Serial.println(mqttClient.state());
-
-    Serial.print("Next retry in: ");
-    Serial.print(mqttRetryInterval / 1000);
-    Serial.println(" s");
-
-    // Terapkan exponential backoff dengan batas maksimal MQTT_RETRY_MAX
-    mqttRetryInterval = mqttRetryInterval * 2;
-    if (mqttRetryInterval > MQTT_RETRY_MAX) {
-      mqttRetryInterval = MQTT_RETRY_MAX;
-    }
-  }
-}
-
-
-// =====================================================
-// NVS & KONFIGURASI CHAMBER (PERSISTEN)
-// =====================================================
-Preferences preferences;
-ChamberConfig activeChamberConfig;
-
-// Cetak konfigurasi chamber ke Serial Monitor
 void printChamberConfig(const ChamberConfig& cfg) {
   Serial.println();
   Serial.println("============================================");
-  Serial.println(" KONFIGURASI CHAMBER TERKINI (NVS/RAM)");
+  Serial.println(" KONFIGURASI CHAMBER (NVS/RAM — SCHEMA V2)");
   Serial.println("============================================");
-  Serial.print("Slave Key      : "); Serial.println(cfg.slaveKey);
-  Serial.print("Schema Version : v"); Serial.println(cfg.schemaVersion);
-  Serial.print("Config Version : "); Serial.println(cfg.configVersion);
-  Serial.print("Status         : ");
-  if (cfg.status == CONFIG_STATUS_CONFIRMED) {
-    Serial.println("CONFIRMED (Terkonfirmasi Server/User)");
-  } else {
-    Serial.println("DEFAULT_UNCONFIRMED (Fallback Default - Belum Dikonfirmasi)");
-  }
-  Serial.print("Operating Mode : ");
-  Serial.println(cfg.operatingMode == MODE_AUTO ? "AUTO" : "MANUAL");
-
-  Serial.println("--- Parameter Suhu (°C) ---");
-  Serial.print("Target: "); Serial.print(cfg.tempSetpoint, 1);
-  Serial.print(" | Min: "); Serial.print(cfg.tempLower, 1);
-  Serial.print(" | Max: "); Serial.println(cfg.tempUpper, 1);
-
-  Serial.println("--- Parameter Kelembapan (%) ---");
-  Serial.print("Target: "); Serial.print(cfg.humiditySetpoint, 1);
-  Serial.print(" | Min: "); Serial.print(cfg.humidityLower, 1);
-  Serial.print(" | Max: "); Serial.println(cfg.humidityUpper, 1);
-
-  Serial.println("--- Parameter Cahaya (Lux/Raw) ---");
-  Serial.print("Target: "); Serial.print(cfg.lightSetpoint);
-  Serial.print(" | Min: "); Serial.print(cfg.lightLower);
-  Serial.print(" | Max: "); Serial.println(cfg.lightUpper);
-
-  Serial.println("--- Parameter Ventilasi & Pewaktuan ---");
-  Serial.print("Intake Fan: "); Serial.print(cfg.intakeFanSpeed); Serial.println("%");
-  Serial.print("Exhaust Fan: "); Serial.print(cfg.exhaustFanSpeed); Serial.println("%");
-  Serial.print("Blower Delay: "); Serial.print(cfg.blowerDelay); Serial.println(" detik");
-  Serial.print("Mist Off: "); Serial.print(cfg.mistOff); Serial.println(" detik");
-  Serial.print("CRC32: 0x"); Serial.println(cfg.checksum, HEX);
+  Serial.printf("Slave Key      : %s | Schema v%u | Cfg v%u | Mode v%u\n",
+                cfg.slaveKey, cfg.schemaVersion, cfg.configVersion, cfg.modeVersion);
+  Serial.printf("Status         : %s\n",
+                cfg.status == CONFIG_STATUS_CONFIRMED ? "CONFIRMED" : "DEFAULT_UNCONFIRMED");
+  Serial.printf("Operating Mode : %s\n", cfg.operatingMode == MODE_AUTO ? "AUTO" : "MANUAL");
+  Serial.printf("Temperature    : Target %.1f C | Lower %.1f C | Upper %.1f C\n",
+                cfg.tempSetpoint, cfg.tempLower, cfg.tempUpper);
+  Serial.printf("Humidity       : Target %.1f %% | Lower %.1f %% | Upper %.1f %%\n",
+                cfg.humiditySetpoint, cfg.humidityLower, cfg.humidityUpper);
+  Serial.printf("Fan (Shared)   : Ventilation %u%% | Cooling %u%%\n",
+                cfg.fanVentilationSpeed, cfg.fanCoolingSpeed);
+  Serial.printf("Mist Safety    : Max ON %us | Cooldown %us\n",
+                cfg.mistMaxOnDurationSec, cfg.mistCooldownSec);
+  Serial.printf("CRC32          : 0x%08X\n", cfg.checksum);
   Serial.println("============================================");
 }
 
-// Memuat konfigurasi dari flash NVS dengan verifikasi integritas & schema
 bool loadChamberConfigFromNVS(ChamberConfig& outConfig) {
   if (!preferences.begin(NVS_NAMESPACE, true)) {
-    Serial.println("[NVS ERROR] Gagal membuka namespace NVS dalam mode read-only.");
+    Serial.println("[NVS] Gagal buka namespace read-only. Memuat default v2.");
     outConfig = getDefaultChamberConfig();
     return false;
   }
 
   if (!preferences.isKey(NVS_KEY_BLOB)) {
-    Serial.println("[NVS] Namespace ditemukan tetapi kunci 'config' tidak ada (NVS Kosong).");
-    Serial.println("[NVS] Memuat konfigurasi fallback [DEFAULT_UNCONFIRMED].");
+    Serial.println("[NVS] Belum ada konfigurasi tersimpan. Memuat default v2.");
     preferences.end();
     outConfig = getDefaultChamberConfig();
     return false;
@@ -879,46 +297,38 @@ bool loadChamberConfigFromNVS(ChamberConfig& outConfig) {
   preferences.end();
 
   if (readBytes != sizeof(ChamberConfig)) {
-    Serial.printf("[NVS ERROR] Ukuran blob tidak sesuai (dibaca %d bytes, ekspektasi %d bytes).\n", (int)readBytes, (int)sizeof(ChamberConfig));
-    Serial.println("[NVS] Memuat konfigurasi fallback [DEFAULT_UNCONFIRMED].");
+    Serial.printf("[NVS ERROR] Ukuran blob tidak cocok (%d vs %d bytes).\n", (int)readBytes, (int)sizeof(ChamberConfig));
     outConfig = getDefaultChamberConfig();
     return false;
   }
 
   uint32_t expectedCRC = calculateConfigCRC32(&loaded);
   if (expectedCRC != loaded.checksum) {
-    Serial.printf("[NVS ERROR] Checksum CRC32 tidak cocok (0x%08X vs 0x%08X). Data flash rusak!\n", expectedCRC, loaded.checksum);
-    Serial.println("[NVS] Memuat konfigurasi fallback [DEFAULT_UNCONFIRMED].");
+    Serial.printf("[NVS ERROR] CRC32 korup (0x%08X vs 0x%08X).\n", expectedCRC, loaded.checksum);
     outConfig = getDefaultChamberConfig();
     return false;
   }
 
   char errBuf[128] = {0};
   if (!validateChamberConfig(loaded, errBuf, sizeof(errBuf))) {
-    Serial.print("[NVS ERROR] Validasi konfigurasi NVS gagal: ");
-    Serial.println(errBuf);
-    Serial.println("[NVS] Memuat konfigurasi fallback [DEFAULT_UNCONFIRMED].");
+    Serial.printf("[NVS ERROR] Validasi gagal: %s\n", errBuf);
     outConfig = getDefaultChamberConfig();
     return false;
   }
 
   outConfig = loaded;
-  Serial.println("[NVS] Konfigurasi berhasil dimuat dan diverifikasi dari NVS.");
+  Serial.println("[NVS] Konfigurasi v2 berhasil dimuat dan diverifikasi.");
   return true;
 }
 
-// Menyimpan konfigurasi ke NVS (dengan dirty-check, penghitungan CRC32, dan read-back verification)
 bool saveChamberConfigToNVS(const ChamberConfig& newConfig) {
   char errBuf[128] = {0};
   if (!validateChamberConfig(newConfig, errBuf, sizeof(errBuf))) {
-    Serial.print("[NVS ERROR] Penulisan NVS dibatalkan, kandidat tidak valid: ");
-    Serial.println(errBuf);
+    Serial.printf("[NVS ERROR] Penulisan dibatalkan: %s\n", errBuf);
     return false;
   }
 
-  // Dirty check: Hindari penulisan flash berulang jika tidak ada perubahan
   if (isConfigEqual(activeChamberConfig, newConfig)) {
-    Serial.println("[NVS] Konfigurasi identik dengan yang aktif di RAM. Penulisan flash dilewati.");
     return true;
   }
 
@@ -926,7 +336,7 @@ bool saveChamberConfigToNVS(const ChamberConfig& newConfig) {
   toSave.checksum = calculateConfigCRC32(&toSave);
 
   if (!preferences.begin(NVS_NAMESPACE, false)) {
-    Serial.println("[NVS ERROR] Gagal membuka namespace NVS untuk penulisan.");
+    Serial.println("[NVS ERROR] Gagal buka namespace untuk penulisan.");
     return false;
   }
 
@@ -934,617 +344,471 @@ bool saveChamberConfigToNVS(const ChamberConfig& newConfig) {
   preferences.end();
 
   if (written != sizeof(ChamberConfig)) {
-    Serial.printf("[NVS ERROR] Penulisan blob NVS gagal/parsial (%d dari %d bytes).\n", (int)written, (int)sizeof(ChamberConfig));
+    Serial.printf("[NVS ERROR] Penulisan parsial (%d/%d bytes).\n", (int)written, (int)sizeof(ChamberConfig));
     return false;
   }
 
-  // Read-back verification untuk memastikan data tersimpan utuh di flash
   if (preferences.begin(NVS_NAMESPACE, true)) {
     ChamberConfig verifyCfg;
     size_t vLen = preferences.getBytes(NVS_KEY_BLOB, &verifyCfg, sizeof(ChamberConfig));
     preferences.end();
-
     if (vLen != sizeof(ChamberConfig) || calculateConfigCRC32(&verifyCfg) != toSave.checksum) {
-      Serial.println("[NVS ERROR] Verifikasi read-back NVS gagal! Flash mungkin korup.");
+      Serial.println("[NVS ERROR] Verifikasi read-back gagal!");
       return false;
     }
   }
 
   activeChamberConfig = toSave;
-  Serial.println("[NVS] Konfigurasi berhasil disimpan dan diverifikasi di NVS.");
+  Serial.println("[NVS] Konfigurasi v2 tersimpan & terverifikasi.");
   return true;
 }
 
-// Update konfigurasi dengan atomic protection (mempertahankan konfigurasi lama jika gagal)
 bool updateChamberConfig(const ChamberConfig& candidate, String& outError) {
   char errBuf[128] = {0};
   if (!validateChamberConfig(candidate, errBuf, sizeof(errBuf))) {
     outError = String(errBuf);
-    Serial.print("[CONFIG REJECTED] Kandidat konfigurasi ditolak: ");
-    Serial.println(outError);
-    Serial.println("[ATOMIC PROTECTION] Konfigurasi aktif sebelumnya dipertahankan.");
     return false;
   }
-
   if (!saveChamberConfigToNVS(candidate)) {
     outError = "Gagal menulis atau memverifikasi ke flash NVS";
-    Serial.println("[ATOMIC PROTECTION] Gagal simpan ke NVS. Konfigurasi aktif dipertahankan.");
     return false;
   }
-
   outError = "";
   return true;
 }
 
-// Inisialisasi NVS saat startup
-void initAndLoadChamberConfig() {
-  bool success = loadChamberConfigFromNVS(activeChamberConfig);
-  if (!success) {
-    Serial.println();
-    Serial.println("=================================================");
-    Serial.println(" PERHATIAN KESELAMATAN (NVS STARTUP):");
-    Serial.println(" Konfigurasi menggunakan fallback DEFAULT_UNCONFIRMED.");
-    Serial.println(" Parameter ini BELUM disetujui untuk tanaman nyata.");
-    Serial.println("=================================================");
+// ==============================================================================
+// HANDLER PESAN MQTT MASUK (CONTROL, MODE, SETPOINT)
+// ==============================================================================
+
+void handleControlMessage(const String& message) {
+  Serial.print("Control Payload: ");
+  Serial.println(message);
+
+  ValidatedManualCommand cmd;
+  char errBuf[160] = {0};
+
+  if (!parseAndValidateCommandPayload(message.c_str(), cmd, errBuf, sizeof(errBuf))) {
+    Serial.printf("[CONTROL REJECTED] %s\n", errBuf);
+    sendCommandAck(activeChamberConfig.slaveKey, cmd.commandId, false, errBuf);
+    return;
   }
+
+  // Cek duplikasi command_id
+  if (g_commandDeduplicator.isDuplicate(cmd.commandId)) {
+    Serial.printf("[CONTROL DUPLICATE] command_id '%s' sudah pernah diproses.\n", cmd.commandId);
+    sendCommandAck(activeChamberConfig.slaveKey, cmd.commandId, false, "Duplicate command_id");
+    return;
+  }
+
+  unsigned long now = millis();
+  AutoSensorSnapshot snap = g_hasSensorSample ? g_latestSensorSnap : AutoSensorSnapshot{};
+  if (!g_hasSensorSample) {
+    snap.tempValid = false;
+    snap.humidityValid = false;
+    snap.timestampMs = now;
+  }
+
+  // Validasi mode MANUAL & Safety Override
+  if (!evaluateManualCommandPolicy(activeChamberConfig, cmd, snap, g_controllerState, now, errBuf, sizeof(errBuf))) {
+    Serial.printf("[CONTROL BLOCKED] cmd=%s -> %s\n", cmd.commandId, errBuf);
+    sendCommandAck(activeChamberConfig.slaveKey, cmd.commandId, false, errBuf);
+    return;
+  }
+
+  // Terapkan perintah manual yang lolos validasi
+  g_commandDeduplicator.record(cmd.commandId);
+
+  if (cmd.target == ACTUATOR_LED_HEATER) {
+    g_manualTargets.ledHeater = cmd.boolValue;
+  } else if (cmd.target == ACTUATOR_MIST_MAKER) {
+    g_manualTargets.mistMaker = cmd.boolValue;
+  } else if (cmd.target == ACTUATOR_FAN) {
+    g_manualTargets.fanSpeed = cmd.fanSpeed;
+  }
+
+  // Jalankan evaluasi segera agar safety layer & hardware output tersinkron
+  g_latestDecision = evaluateChamberControl(
+      activeChamberConfig,
+      snap,
+      g_requestedActuators,
+      g_manualTargets,
+      g_controllerState,
+      now);
+
+  // DEF-04: Jika batas durasi ON Mist Maker tercapai di MANUAL, reset target manual ke OFF
+  if (g_latestDecision.manualMistTargetReset) {
+    g_manualTargets.mistMaker = false;
+  }
+
+  applyPhysicalOutputs(g_latestDecision.targets);
+  if (!ENABLE_PHYSICAL_ACTUATORS) {
+    Serial.printf("[CONTROL DRY-RUN] cmd=%s dicatat di target memori; output fisik TETAP OFF.\n", cmd.commandId);
+  }
+  sendCommandAck(activeChamberConfig.slaveKey, cmd.commandId, true, "");
+}
+
+void handleSetpointMessage(const String& message) {
+  Serial.print("Setpoint Payload: ");
+  Serial.println(message);
+
+  ChamberConfig candidate = activeChamberConfig;
+  char errBuf[160] = {0};
+  uint32_t incomingVersion = 0;
+
+  if (!parseAndValidateSetpointPayload(message.c_str(), activeChamberConfig, candidate, errBuf, sizeof(errBuf), incomingVersion)) {
+    Serial.printf("[SETPOINT REJECTED] %s\n", errBuf);
+    sendSetpointAck(activeChamberConfig.slaveKey, incomingVersion, false, false, errBuf);
+    return;
+  }
+
+  String saveErr;
+  if (!updateChamberConfig(candidate, saveErr)) {
+    Serial.printf("[SETPOINT NVS FAIL] %s\n", saveErr.c_str());
+    sendSetpointAck(activeChamberConfig.slaveKey, incomingVersion, false, false, saveErr.c_str());
+    return;
+  }
+
+  Serial.printf("[SETPOINT APPLIED] v%u tersimpan di NVS.\n", candidate.configVersion);
   printChamberConfig(activeChamberConfig);
+
+  // Re-evaluasi segera jika sudah ada sampel sensor agar setpoint baru langsung efektif
+  if (g_hasSensorSample) {
+    g_latestDecision = evaluateChamberControl(
+        activeChamberConfig,
+        g_latestSensorSnap,
+        g_requestedActuators,
+        g_manualTargets,
+        g_controllerState,
+        millis());
+    if (g_latestDecision.manualMistTargetReset) {
+      g_manualTargets.mistMaker = false;
+    }
+    applyPhysicalOutputs(g_latestDecision.targets);
+  }
+
+  sendSetpointAck(candidate.slaveKey, candidate.configVersion, true, true, "");
 }
 
-// Menjalankan self-test validasi parameter dan proteksi rollback saat startup
-void runConfigValidationSelfTests() {
+void handleModeMessage(const String& message) {
+  Serial.print("Mode Payload: ");
+  Serial.println(message);
+
+  ValidatedModeCommand modeCmd;
+  bool isIdempotentSame = false;
+  char errBuf[160] = {0};
+
+  if (!parseAndValidateActuatorModePayload(
+          message.c_str(), activeChamberConfig, modeCmd, isIdempotentSame, errBuf, sizeof(errBuf))) {
+    Serial.printf("[MODE REJECTED] %s\n", errBuf);
+    const char* mStr = (modeCmd.mode == MODE_AUTO) ? "AUTO" : "MANUAL";
+    const char* actStr = modeCmd.isGlobal ? "all" : getActuatorTargetName(modeCmd.target);
+    sendModeAck(activeChamberConfig.slaveKey, modeCmd.version, mStr, false, false, errBuf, actStr, modeCmd.commandId);
+    return;
+  }
+
+  const char* mStr   = (modeCmd.mode == MODE_AUTO) ? "AUTO" : "MANUAL";
+  const char* actStr = modeCmd.isGlobal ? "all" : getActuatorTargetName(modeCmd.target);
+
+  if (modeCmd.commandId[0] != '\0' && g_commandDeduplicator.isDuplicate(modeCmd.commandId)) {
+    Serial.printf("[MODE DUPLICATE] command_id '%s' sudah pernah diproses.\n", modeCmd.commandId);
+    sendModeAck(activeChamberConfig.slaveKey, modeCmd.version, mStr, true, true, "", actStr, modeCmd.commandId);
+    return;
+  }
+
+  if (isIdempotentSame) {
+    sendModeAck(activeChamberConfig.slaveKey, modeCmd.version, mStr, true, true, "", actStr, modeCmd.commandId);
+    return;
+  }
+
+  ChamberConfig candidate = activeChamberConfig;
+  if (modeCmd.isGlobal) {
+    setAllActuatorModes(candidate, modeCmd.mode);
+  } else {
+    if (modeCmd.target == ACTUATOR_MIST_MAKER) candidate.mistMakerMode = modeCmd.mode;
+    else if (modeCmd.target == ACTUATOR_LED_HEATER) candidate.ledHeaterMode = modeCmd.mode;
+    else if (modeCmd.target == ACTUATOR_FAN) candidate.fanMode = modeCmd.mode;
+    syncDerivedOperatingMode(candidate);
+  }
+  if (modeCmd.version > 0) {
+    candidate.modeVersion = modeCmd.version;
+  }
+
+  String saveErr;
+  if (!updateChamberConfig(candidate, saveErr)) {
+    Serial.printf("[MODE NVS FAIL] %s\n", saveErr.c_str());
+    sendModeAck(activeChamberConfig.slaveKey, modeCmd.version, mStr, false, false, saveErr.c_str(), actStr, modeCmd.commandId);
+    return;
+  }
+
+  if (modeCmd.commandId[0] != '\0') {
+    g_commandDeduplicator.record(modeCmd.commandId);
+  }
+
+  if (modeCmd.isGlobal) {
+    resetStateForModeTransition(modeCmd.mode, g_manualTargets, g_controllerState);
+  } else {
+    resetActuatorForModeTransition(modeCmd.target, modeCmd.mode, g_manualTargets, g_controllerState);
+  }
+
+  if (g_hasSensorSample) {
+    g_latestDecision = evaluateChamberControl(
+        activeChamberConfig,
+        g_latestSensorSnap,
+        g_requestedActuators,
+        g_manualTargets,
+        g_controllerState,
+        millis());
+    if (g_latestDecision.manualMistTargetReset) {
+      g_manualTargets.mistMaker = false;
+    }
+    applyPhysicalOutputs(g_latestDecision.targets);
+  } else {
+    applyPhysicalOutputs(getDefaultSafeActuatorTargets());
+  }
+
+  Serial.printf("[MODE APPLIED] Act='%s' Mode='%s' v%u tersimpan di NVS.\n", actStr, mStr, candidate.modeVersion);
+  printChamberConfig(activeChamberConfig);
+  sendModeAck(candidate.slaveKey, candidate.modeVersion, mStr, true, true, "", actStr, modeCmd.commandId);
+}
+
+// ==============================================================================
+// SERIALISASI & PUBLISH TELEMETRI V2 (MQTT /data)
+// ==============================================================================
+
+void buildAndPublishTelemetry(unsigned long currentMillis, const ChamberSensorPackage& pkg) {
+  JsonDocument doc;
+
+  doc["schema_version"] = 2;
+  doc["slaveKey"]       = activeChamberConfig.slaveKey;
+  doc["timestamp"]      = (uint32_t)(currentMillis / 1000);
+
+  // 1. Sensor readings (invalid -> explicit JSON null, tidak pernah 0 palsu)
+  JsonObject sensor = doc["sensor"].to<JsonObject>();
+  if (pkg.temperature.isValid) sensor["temperature"] = pkg.temperature.value;
+  else                         sensor["temperature"] = nullptr;
+
+  if (pkg.humidity.isValid)    sensor["humidity"] = pkg.humidity.value;
+  else                         sensor["humidity"] = nullptr;
+
+  if (pkg.light.isValid)       sensor["light_lux"] = pkg.light.lux;
+  else                         sensor["light_lux"] = nullptr;
+
+  if (pkg.soilMoisture.isValid) {
+    sensor["soil_moisture_raw"] = pkg.soilMoisture.rawAdc;
+    if (pkg.soilMoisture.isCalibrated && !std::isnan(pkg.soilMoisture.percent)) {
+      sensor["soil_moisture_percent"] = pkg.soilMoisture.percent;
+    } else {
+      sensor["soil_moisture_percent"] = nullptr;
+    }
+  } else {
+    sensor["soil_moisture_raw"]     = nullptr;
+    sensor["soil_moisture_percent"] = nullptr;
+  }
+
+  // 2. Sensor validity flags
+  JsonObject sensorValid = doc["sensor_valid"].to<JsonObject>();
+  sensorValid["aht20"]         = pkg.aht20Valid;
+  sensorValid["bh1750"]        = pkg.bh1750Valid;
+  sensorValid["soil_moisture"] = pkg.soilValid;
+
+  // 3. Actual physical actuator outputs (OFF/0% saat ENABLE_PHYSICAL_ACTUATORS == false)
+  JsonObject actuator = doc["actuator"].to<JsonObject>();
+  actuator["led_heater"] = g_activeActuators.ledHeater;
+  actuator["mist_maker"] = g_activeActuators.mistMaker;
+  actuator["fan_speed"]  = g_activeActuators.fanSpeed;
+
+  // 3b. Requested controller targets (terpisah dari output fisik aktual)
+  JsonObject actuatorReq = doc["actuator_requested"].to<JsonObject>();
+  actuatorReq["led_heater"] = g_requestedActuators.ledHeater;
+  actuatorReq["mist_maker"] = g_requestedActuators.mistMaker;
+  actuatorReq["fan_speed"]  = g_requestedActuators.fanSpeed;
+
+  // 4. Controller & safety state (termasuk mode independen per aktuator)
+  JsonObject controller = doc["controller"].to<JsonObject>();
+  const bool allAuto   = (activeChamberConfig.mistMakerMode == MODE_AUTO &&
+                          activeChamberConfig.ledHeaterMode == MODE_AUTO &&
+                          activeChamberConfig.fanMode == MODE_AUTO);
+  const bool allManual = (activeChamberConfig.mistMakerMode == MODE_MANUAL &&
+                          activeChamberConfig.ledHeaterMode == MODE_MANUAL &&
+                          activeChamberConfig.fanMode == MODE_MANUAL);
+  controller["mode"]                        = allAuto ? "AUTO" : (allManual ? "MANUAL" : "MIXED");
+  controller["state"]                       = getControllerStateName(g_latestDecision.controllerState);
+  controller["safety_override"]             = g_latestDecision.safetyOverride;
+  controller["physical_outputs_enabled"]    = (bool)ENABLE_PHYSICAL_ACTUATORS;
+  controller["mist_cooldown_remaining_sec"] = getMistCooldownRemainingSec(
+      activeChamberConfig, g_controllerState, currentMillis);
+  controller["mist_on_elapsed_sec"]         = getMistOnElapsedSec(
+      g_controllerState, currentMillis);
+
+  JsonObject actModes = controller["actuator_modes"].to<JsonObject>();
+  actModes["mist_maker"] = (activeChamberConfig.mistMakerMode == MODE_AUTO) ? "AUTO" : "MANUAL";
+  actModes["led_heater"] = (activeChamberConfig.ledHeaterMode == MODE_AUTO) ? "AUTO" : "MANUAL";
+  actModes["fan"]        = (activeChamberConfig.fanMode == MODE_AUTO) ? "AUTO" : "MANUAL";
+
+  // 5. Effective firmware configuration (DEF-10: transparansi versi & setpoint aktif di ESP32)
+  JsonObject cfg = doc["config"].to<JsonObject>();
+  cfg["version"]               = activeChamberConfig.configVersion;
+  cfg["status"]                = (activeChamberConfig.status == CONFIG_STATUS_CONFIRMED)
+                                     ? "CONFIRMED"
+                                     : "DEFAULT_UNCONFIRMED";
+  cfg["temp_setpoint"]         = activeChamberConfig.tempSetpoint;
+  cfg["temp_lower"]            = activeChamberConfig.tempLower;
+  cfg["temp_upper"]            = activeChamberConfig.tempUpper;
+  cfg["humidity_setpoint"]     = activeChamberConfig.humiditySetpoint;
+  cfg["humidity_lower"]        = activeChamberConfig.humidityLower;
+  cfg["humidity_upper"]        = activeChamberConfig.humidityUpper;
+  cfg["fan_ventilation_speed"] = activeChamberConfig.fanVentilationSpeed;
+  cfg["fan_cooling_speed"]     = activeChamberConfig.fanCoolingSpeed;
+  cfg["mist_max_on_sec"]       = activeChamberConfig.mistMaxOnDurationSec;
+  cfg["mist_cooldown_sec"]     = activeChamberConfig.mistCooldownSec;
+
+  char jsonBuffer[1536];
+  size_t jsonLength = serializeJson(doc, jsonBuffer, sizeof(jsonBuffer));
+
+  bool connected = isMQTTConnected();
+  bool published = connected ? publishTelemetry(jsonBuffer, jsonLength) : false;
+
   Serial.println();
-  Serial.println("====================================");
-  Serial.println(" RUNNING CONFIG SELF-TESTS (RAM)");
-  Serial.println("====================================");
-
-  char errBuf[128] = {0};
-
-  // Test 1: Default config valid
-  ChamberConfig def = getDefaultChamberConfig();
-  bool t1 = validateChamberConfig(def, errBuf, sizeof(errBuf));
-  Serial.print("Test 1 (Default valid)     : "); Serial.println(t1 ? "PASS" : "FAIL");
-
-  // Test 2: Inverted temp
-  def.tempLower = 35.0f; def.tempSetpoint = 25.0f;
-  bool t2 = !validateChamberConfig(def, errBuf, sizeof(errBuf));
-  Serial.print("Test 2 (Reject Inverted T) : "); Serial.println(t2 ? "PASS" : "FAIL");
-
-  // Test 3: Out of range humidity
-  def = getDefaultChamberConfig();
-  def.humidityUpper = 105.0f;
-  bool t3 = !validateChamberConfig(def, errBuf, sizeof(errBuf));
-  Serial.print("Test 3 (Reject Out-range H): "); Serial.println(t3 ? "PASS" : "FAIL");
-
-  // Test 4: Schema version mismatch
-  def = getDefaultChamberConfig();
-  def.schemaVersion = 99;
-  bool t4 = !validateChamberConfig(def, errBuf, sizeof(errBuf));
-  Serial.print("Test 4 (Reject Bad Schema) : "); Serial.println(t4 ? "PASS" : "FAIL");
-
-  // Test 5: Atomic rollback on invalid update
-  ChamberConfig currentGood = activeChamberConfig;
-  String errStr;
-  ChamberConfig badCandidate = getDefaultChamberConfig();
-  badCandidate.tempSetpoint = 55.0f; // Invalid
-  bool t5 = !updateChamberConfig(badCandidate, errStr) && isConfigEqual(activeChamberConfig, currentGood);
-  Serial.print("Test 5 (Atomic Rollback)   : "); Serial.println(t5 ? "PASS" : "FAIL");
-
-  Serial.println("====================================");
+  Serial.println("============================================");
+  Serial.printf(" TELEMETRY V2 | Topic: %s\n", TOPIC_TELEMETRY);
+  Serial.println("============================================");
+  Serial.println(jsonBuffer);
+  if (connected) {
+    Serial.println(published ? "STATUS : PUBLISH SUCCESS" : "STATUS : PUBLISH FAILED");
+  } else {
+    Serial.println("STATUS : OFFLINE (Kontrol lokal tetap berjalan)");
+  }
+  Serial.printf("OUTPUTS: %s\n", ENABLE_PHYSICAL_ACTUATORS
+                                       ? "PHYSICAL ENABLED"
+                                       : "DRY-RUN (Physical Outputs DISABLED — Relays OFF, Fan 0%)");
+  Serial.printf("CTRL   : %s\n", g_latestDecision.reason);
+  Serial.println("============================================");
 }
 
-
-// =====================================================
-// SETUP
-// =====================================================
+// ==============================================================================
+// SETUP UTAMA
+// ==============================================================================
 void setup() {
+  // 0. Latch semua output aktuator ke kondisi OFF/0% SEGERA saat boot (sebelum delay Serial)
+  latchSafeActuatorPinsEarly();
 
-  Serial.begin(115200);
-
+  Serial.begin(SERIAL_BAUD_RATE);
   delay(1000);
 
   Serial.println();
   Serial.println("============================================");
-  Serial.println(" GERMINATION CHAMBER");
-  Serial.println(" ESP32 + HIVEMQ");
-  Serial.println(" SENSOR DUMMY + MQTT CONTROL");
+  Serial.println(" GERMINATION CHAMBER — ESP32 FIRMWARE V2");
+  Serial.println(" AHT20 + BH1750 + SOIL V1.2");
+  Serial.println(" MIST(26) + LED_HEATER(27) + FAN_PWM(18)");
   Serial.println("============================================");
 
   randomSeed(micros());
+  g_commandDeduplicator.reset();
 
-  // Failsafe inisialisasi pin aktuator sebelum koneksi jaringan
+  // 1. Safe actuator initialization sebelum jaringan
   setupSafeActuatorPins();
 
-  // Inisialisasi NVS dan muat konfigurasi chamber
-  initAndLoadChamberConfig();
+  // 2. Inisialisasi Bus I2C (SDA=21, SCL=22) & Sensor AHT20 / BH1750
+  Wire.begin(g_hardwareSensorConfig.i2cSdaPin, g_hardwareSensorConfig.i2cSclPin, g_hardwareSensorConfig.i2cClockHz);
 
-  // Jalankan self-test validasi parameter dan proteksi rollback
-  runConfigValidationSelfTests();
-
-  mqttClient.setServer(
-    mqtt_server,
-    mqtt_port
-  );
-
-  mqttClient.setCallback(
-    mqttCallback
-  );
-
-  mqttClient.setBufferSize(
-    2048
-  );
-
-  // Inisiasi awal koneksi Wi-Fi secara non-blocking
-  maintainWiFiConnection(millis());
-
-  Serial.println();
-  Serial.println("[SETUP SELESAI] Firmware siap menjalankan loop utama.");
-}
-
-
-// =====================================================
-// LOOP
-// =====================================================
-void loop() {
-
-  unsigned long currentMillis = millis();
-
-  // ===================================================
-  // PEMELIHARAAN KONEKSI NON-BLOCKING (WIFI & MQTT)
-  // ===================================================
-  maintainWiFiConnection(currentMillis);
-  maintainMQTTConnection(currentMillis);
-
-  // Jalankan MQTT loop jika koneksi sedang aktif
-  if (mqttClient.connected()) {
-    mqttClient.loop();
+  if (g_aht20.begin()) {
+    g_aht20Ready = true;
+    Serial.println("[SENSOR] AHT20 (0x38): OK");
+  } else {
+    g_aht20Ready = false;
+    Serial.println("[SENSOR] PERINGATAN: AHT20 tidak terdeteksi!");
   }
 
+  if (g_bh1750.begin(BH1750::CONTINUOUS_HIGH_RES_MODE)) {
+    g_bh1750Ready = true;
+    Serial.println("[SENSOR] BH1750 (0x23): OK");
+  } else {
+    g_bh1750Ready = false;
+    Serial.println("[SENSOR] PERINGATAN: BH1750 tidak terdeteksi!");
+  }
 
-  // ===================================================
-  // TIMER SAMPLING & PUBLISH
-  // ===================================================
-  if (
-    currentMillis - previousMillis
-    >= interval
-  ) {
+  // 3. Inisialisasi ADC Soil Moisture Sensor V1.2 (GPIO 34 ADC1)
+  if (isSafeAdcPin(g_hardwareSensorConfig.soilMoisturePin)) {
+    analogReadResolution(12);
+    analogSetPinAttenuation(g_hardwareSensorConfig.soilMoisturePin, ADC_11db);
+    Serial.printf("[SENSOR] Soil Moisture V1.2 (GPIO %d): OK (Uncalibrated)\n", g_hardwareSensorConfig.soilMoisturePin);
+  }
 
-    previousMillis =
-      currentMillis;
+  // 4. Muat konfigurasi persisten NVS
+  loadChamberConfigFromNVS(activeChamberConfig);
+  printChamberConfig(activeChamberConfig);
 
+  // 5. Inisialisasi Wi-Fi & MQTT (Non-blocking)
+  setupWiFiAndMQTT();
 
-    // =================================================
-    // PEMBACAAN SENSOR (ABSTRAKSI SENSOR MANAGER)
-    // =================================================
-    ChamberSensorPackage currentSensorPkg;
+  Serial.println("[SETUP SELESAI] Local controller & safety aktif.");
+}
+
+// ==============================================================================
+// LOOP UTAMA
+// ==============================================================================
+void loop() {
+  unsigned long currentMillis = millis();
+
+  // 1. Pemeliharaan koneksi non-blocking Wi-Fi & MQTT
+  maintainWiFiConnection(currentMillis);
+  maintainMQTTConnection(currentMillis);
+  runMQTTLoop();
+
+  // 2. Siklus periodik: Baca Sensor -> Evaluasi Kontrol + Safety -> Terapkan GPIO -> Publish Telemetri
+  if (currentMillis - previousTelemetryMillis >= TELEMETRY_INTERVAL_MS) {
+    previousTelemetryMillis = currentMillis;
+
+    ChamberSensorPackage pkg;
     if (g_sensorSourceMode == SENSOR_SOURCE_SIMULATED) {
-      float rawSuhu1 = random(200, 301) / 10.0f;
-      float rawSuhu2 = random(200, 301) / 10.0f;
-      float rawKelembaban1 = random(700, 951) / 10.0f;
-      float rawKelembaban2 = random(700, 951) / 10.0f;
-      int rawWaterLevel = random(0, 101);
-
-      SpectralReading spec;
-      spec.f1_415nm = random(800, 2001);
-      spec.f2_445nm = random(1500, 3501);
-      spec.f3_480nm = random(2500, 5001);
-      spec.f4_515nm = random(3500, 7001);
-      spec.f5_555nm = random(5000, 10001);
-      spec.f6_590nm = random(4000, 9001);
-      spec.f7_630nm = random(3000, 7001);
-      spec.f8_680nm = random(2000, 5001);
-      spec.clearChannel = random(10000, 25001);
-      spec.nirChannel = random(500, 2001);
-      spec.isValid = true;
-      spec.errorCode = SENSOR_ERR_NONE;
-
-      currentSensorPkg = generateSimulatedReading(
-        rawSuhu1, rawSuhu2, rawKelembaban1, rawKelembaban2, rawWaterLevel, currentMillis, &spec
-      );
+      pkg = generateSimulatedReading(
+          random(240, 310) / 10.0f,
+          random(720, 920) / 10.0f,
+          random(10, 5000) / 100.0f,
+          random(1500, 3000),
+          currentMillis);
     } else {
-      // Mode FISIK: Dilindungi safety guard karena hardware belum diverifikasi
-      currentSensorPkg = readPhysicalSensorsSafely(currentMillis, g_hardwareSensorConfig);
+      // Non-blocking I2C recovery jika sensor sempat tidak terdeteksi saat boot
+      if (!g_aht20Ready && g_aht20.begin()) {
+        g_aht20Ready = true;
+        Serial.println("[SENSOR RECOVERY] AHT20 (0x38) terdeteksi kembali: OK");
+      }
+      if (!g_bh1750Ready && g_bh1750.begin(BH1750::CONTINUOUS_HIGH_RES_MODE)) {
+        g_bh1750Ready = true;
+        Serial.println("[SENSOR RECOVERY] BH1750 (0x23) terdeteksi kembali: OK");
+      }
+
+      pkg = readPhysicalSensorsSafely(
+          currentMillis,
+          g_hardwareSensorConfig,
+          &g_aht20,
+          g_aht20Ready,
+          &g_bh1750,
+          g_bh1750Ready);
     }
 
-    // Variabel lokal untuk kompatibilitas logging dan serial monitor
-    float suhu1 = currentSensorPkg.temp1.value;
-    float suhu2 = currentSensorPkg.temp2.value;
-    float kelembaban1 = currentSensorPkg.humidity1.value;
-    float kelembaban2 = currentSensorPkg.humidity2.value;
-    int waterLevel = (int)currentSensorPkg.waterLevel.value;
+    g_latestSensorSnap = bridgeToAutoSnapshot(pkg);
+    g_hasSensorSample  = true;
 
-    int F1 = currentSensorPkg.spectral.f1_415nm;
-    int F2 = currentSensorPkg.spectral.f2_445nm;
-    int F3 = currentSensorPkg.spectral.f3_480nm;
-    int F4 = currentSensorPkg.spectral.f4_515nm;
-    int F5 = currentSensorPkg.spectral.f5_555nm;
-    int F6 = currentSensorPkg.spectral.f6_590nm;
-    int F7 = currentSensorPkg.spectral.f7_630nm;
-    int F8 = currentSensorPkg.spectral.f8_680nm;
-    int clearChannel = currentSensorPkg.spectral.clearChannel;
-    int nirChannel = currentSensorPkg.spectral.nirChannel;
-
-    // =================================================
-    // EVALUASI KONTROL AUTO (HANYA MENGGUNAKAN DATA VALID & SEGAR)
-    // =================================================
-    if (activeChamberConfig.operatingMode == MODE_AUTO) {
-      // Bridge sensor package ke snapshot evaluator
-      AutoSensorSnapshot sensorSnapshot = bridgeToAutoSnapshot(currentSensorPkg, currentMillis);
-
-      AutoActuatorTargets currentTargets;
-      currentTargets.mistMaker = mistMaker;
-      currentTargets.blower = blower;
-      currentTargets.intakeFan = (uint8_t)intakeFan;
-      currentTargets.exhaustFan = (uint8_t)exhaustFan;
-      currentTargets.lampu1 = lampu1;
-      currentTargets.lampu2 = lampu2;
-      currentTargets.lampu3 = lampu3;
-      currentTargets.lampu4 = lampu4;
-      currentTargets.lampu5 = lampu5;
-
-      g_latestAutoDecision = evaluateAutoControl(
+    // Evaluasi kontrol AUTO/MANUAL + Safety Override lokal (tidak bergantung MQTT!)
+    g_latestDecision = evaluateChamberControl(
         activeChamberConfig,
-        sensorSnapshot,
-        currentTargets,
-        g_autoState,
-        currentMillis,
-        mqttClient.connected()
-      );
+        g_latestSensorSnap,
+        g_requestedActuators,
+        g_manualTargets,
+        g_controllerState,
+        currentMillis);
 
-      // Perbarui target aktuator RAM (mode dry-run: hanya di memori, tanpa GPIO fisik)
-      mistMaker  = g_latestAutoDecision.targets.mistMaker;
-      blower     = g_latestAutoDecision.targets.blower;
-      intakeFan  = g_latestAutoDecision.targets.intakeFan;
-      exhaustFan = g_latestAutoDecision.targets.exhaustFan;
-      // Lampu 1..5 tetap mengikuti status manual pengguna
-
-      applyPhysicalOutputs(); // Tetap no-op karena ENABLE_PHYSICAL_ACTUATORS = false
+    // DEF-04: Reset target manual Mist Maker setelah timeout agar cooldown tidak auto-restart
+    if (g_latestDecision.manualMistTargetReset) {
+      g_manualTargets.mistMaker = false;
     }
 
-    // =================================================
-    // BUILD JSON
-    // =================================================
-
-    StaticJsonDocument<2048> doc;
-
-    // =================================================
-    // GerminationChamber
-    // =================================================
-
-    JsonObject chamber =
-      doc.createNestedObject(
-        "GerminationChamber"
-      );
-
-    // =================================================
-    // slave1
-    // =================================================
-
-    JsonObject slave1 =
-      chamber.createNestedObject(
-        "slave1"
-      );
-
-    // Metadata sumber data sensor (membedakan simulasi vs fisik)
-    slave1["data_source"] = getSensorDataSourceName(currentSensorPkg.dataSource);
-    slave1["sensor_valid"] = currentSensorPkg.isValid;
-    if (!currentSensorPkg.isValid) {
-      slave1["sensor_error"] = getSensorErrorCodeName(currentSensorPkg.overallError);
-    }
-
-    // =================================================
-    // SENSOR
-    // =================================================
-
-    JsonObject sensor =
-      slave1.createNestedObject(
-        "sensor"
-      );
-
-    sensor["suhu1"] =
-      suhu1;
-
-    sensor["suhu2"] =
-      suhu2;
-
-    sensor["kelembaban1"] =
-      kelembaban1;
-
-    sensor["kelembaban2"] =
-      kelembaban2;
-
-    sensor["water_level"] =
-      waterLevel;
-
-    // =================================================
-    // AS7341
-    // =================================================
-
-    JsonObject cahaya =
-      sensor.createNestedObject(
-        "cahaya"
-      );
-
-    cahaya["F1_415nm"] =
-      F1;
-
-    cahaya["F2_445nm"] =
-      F2;
-
-    cahaya["F3_480nm"] =
-      F3;
-
-    cahaya["F4_515nm"] =
-      F4;
-
-    cahaya["F5_555nm"] =
-      F5;
-
-    cahaya["F6_590nm"] =
-      F6;
-
-    cahaya["F7_630nm"] =
-      F7;
-
-    cahaya["F8_680nm"] =
-      F8;
-
-    cahaya["clear"] =
-      clearChannel;
-
-    cahaya["nir"] =
-      nirChannel;
-
-
-    // =================================================
-    // AKTUATOR
-    // =================================================
-
-    JsonObject aktuator =
-      slave1.createNestedObject(
-        "aktuator"
-      );
-
-    aktuator["mist_maker"] =
-      mistMaker;
-
-    aktuator["blower"] =
-      blower;
-
-    aktuator["intakefan"] =
-      intakeFan;
-
-    aktuator["exhaustfan"] =
-      exhaustFan;
-
-    aktuator["lampu1"] =
-      lampu1;
-
-    aktuator["lampu2"] =
-      lampu2;
-
-    aktuator["lampu3"] =
-      lampu3;
-
-    aktuator["lampu4"] =
-      lampu4;
-
-    aktuator["lampu5"] =
-      lampu5;
-
-
-    // =================================================
-    // SERIALIZE JSON
-    // =================================================
-
-    char jsonBuffer[1600];
-
-    size_t jsonLength =
-      serializeJson(
-        doc,
-        jsonBuffer,
-        sizeof(jsonBuffer)
-      );
-
-
-    // =================================================
-    // PUBLISH MQTT (HANYA JIKA TERHUBUNG)
-    // =================================================
-
-    bool publishStatus = false;
-    bool isConnected = mqttClient.connected();
-
-    if (isConnected) {
-      publishStatus =
-        mqttClient.publish(
-          topic_data,
-          jsonBuffer,
-          jsonLength
-        );
-    }
-
-
-    // =================================================
-    // SERIAL MONITOR
-    // =================================================
-
-    Serial.println();
-    Serial.println("============================================");
-    Serial.println(" MQTT PUBLISH & TELEMETRY");
-    Serial.println("============================================");
-
-    Serial.print("Topic : ");
-    Serial.println(topic_data);
-
-    Serial.println();
-
-    Serial.println(jsonBuffer);
-
-    Serial.println();
-
-    if (isConnected) {
-      if (publishStatus) {
-        Serial.println(
-          "STATUS : PUBLISH SUCCESS"
-        );
-      } else {
-        Serial.println(
-          "STATUS : PUBLISH FAILED"
-        );
-      }
-    } else {
-      Serial.println(
-        "STATUS : PUBLISH DILEWATI (MQTT TIDAK TERHUBUNG)"
-      );
-    }
-
-
-    // =================================================
-    // DEBUG SENSOR
-    // =================================================
-
-    Serial.println();
-    Serial.println(
-      "------------- SENSOR -------------"
-    );
-
-    Serial.print("Suhu 1       : ");
-    Serial.print(suhu1, 1);
-    Serial.println(" C");
-
-    Serial.print("Suhu 2       : ");
-    Serial.print(suhu2, 1);
-    Serial.println(" C");
-
-    Serial.print("Kelembaban 1 : ");
-    Serial.print(kelembaban1, 1);
-    Serial.println(" %");
-
-    Serial.print("Kelembaban 2 : ");
-    Serial.print(kelembaban2, 1);
-    Serial.println(" %");
-
-    Serial.print("Water Level  : ");
-    Serial.print(waterLevel);
-    Serial.println(" %");
-
-
-    // =================================================
-    // DEBUG AS7341
-    // =================================================
-
-    Serial.println();
-    Serial.println(
-      "------------- AS7341 -------------"
-    );
-
-    Serial.print("F1 415nm : ");
-    Serial.println(F1);
-
-    Serial.print("F2 445nm : ");
-    Serial.println(F2);
-
-    Serial.print("F3 480nm : ");
-    Serial.println(F3);
-
-    Serial.print("F4 515nm : ");
-    Serial.println(F4);
-
-    Serial.print("F5 555nm : ");
-    Serial.println(F5);
-
-    Serial.print("F6 590nm : ");
-    Serial.println(F6);
-
-    Serial.print("F7 630nm : ");
-    Serial.println(F7);
-
-    Serial.print("F8 680nm : ");
-    Serial.println(F8);
-
-    Serial.print("Clear    : ");
-    Serial.println(clearChannel);
-
-    Serial.print("NIR      : ");
-    Serial.println(nirChannel);
-
-
-    // =================================================
-    // DEBUG AKTUATOR
-    // =================================================
-
-    Serial.println();
-    Serial.println(
-      "------------ AKTUATOR ------------"
-    );
-
-    Serial.print("Mist Maker  : ");
-    Serial.println(
-      mistMaker ? "ON" : "OFF"
-    );
-
-    Serial.print("Blower      : ");
-    Serial.println(
-      blower ? "ON" : "OFF"
-    );
-
-    Serial.print("Intake Fan  : ");
-    Serial.print(intakeFan);
-    Serial.println(" %");
-
-    Serial.print("Exhaust Fan : ");
-    Serial.print(exhaustFan);
-    Serial.println(" %");
-
-    Serial.print("Lampu 1     : ");
-    Serial.println(
-      lampu1 ? "ON" : "OFF"
-    );
-
-    Serial.print("Lampu 2     : ");
-    Serial.println(
-      lampu2 ? "ON" : "OFF"
-    );
-
-    Serial.print("Lampu 3     : ");
-    Serial.println(
-      lampu3 ? "ON" : "OFF"
-    );
-
-    Serial.print("Lampu 4     : ");
-    Serial.println(
-      lampu4 ? "ON" : "OFF"
-    );
-
-    Serial.print("Lampu 5     : ");
-    Serial.println(
-      lampu5 ? "ON" : "OFF"
-    );
-
-    if (activeChamberConfig.operatingMode == MODE_AUTO) {
-      Serial.println();
-      Serial.println(
-        "---------- EVALUATOR AUTO (DRY-RUN) ----------"
-      );
-      Serial.print("Status Keputusan : ");
-      switch (g_latestAutoDecision.status) {
-        case AUTO_STATUS_APPLY_CHANGES: Serial.println("APPLY_CHANGES"); break;
-        case AUTO_STATUS_NO_OP:         Serial.println("NO_OP"); break;
-        case AUTO_STATUS_HOLD:          Serial.println("HOLD (Deadband)"); break;
-        case AUTO_STATUS_FAILSAFE_LOW_WATER: Serial.println("FAILSAFE_LOW_WATER"); break;
-        case AUTO_STATUS_FAILSAFE_STALE:     Serial.println("FAILSAFE_STALE"); break;
-        case AUTO_STATUS_FAILSAFE_INVALID_DATA: Serial.println("FAILSAFE_INVALID_DATA"); break;
-        case AUTO_STATUS_FAILSAFE_UNCONFIRMED_CFG: Serial.println("FAILSAFE_UNCONFIRMED_CFG"); break;
-        default: Serial.println("FAILSAFE"); break;
-      }
-      Serial.print("Alasan Evaluasi  : ");
-      Serial.println(g_latestAutoDecision.reason);
-      Serial.println(
-        "----------------------------------------------"
-      );
-    }
-
-    Serial.println(
-      "============================================"
-    );
+    // Terapkan output ke Relay CH1, Relay CH2, dan Fan PWM GPIO 18
+    applyPhysicalOutputs(g_latestDecision.targets);
+
+    // Publish telemetri JSON v2
+    buildAndPublishTelemetry(currentMillis, pkg);
   }
 }

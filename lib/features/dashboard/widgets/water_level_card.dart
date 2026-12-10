@@ -16,8 +16,23 @@ class WaterLevelCard extends StatelessWidget {
     required this.subtitle,
   });
 
+  bool get _isUnavailable {
+    final s = status.toLowerCase();
+    return s == 'belum ada data sensor' ||
+        s == 'tidak terpasang' ||
+        status == '--' ||
+        s == 'unavailable' ||
+        (s == 'offline' && percentage == 0);
+  }
+
   @override
   Widget build(BuildContext context) {
+    final unavailable = _isUnavailable;
+    final isOffline = status.toLowerCase() == 'offline';
+    final statusColor = (isOffline || unavailable)
+        ? const Color(0xFF64748B)
+        : AppColors.primary;
+
     return Container(
       decoration: BoxDecoration(
         color: Colors.white,
@@ -50,16 +65,11 @@ class WaterLevelCard extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
-                  color: status.toLowerCase() == 'offline'
-                      ? const Color(0xFF64748B)
-                      : AppColors.primary,
+                  color: statusColor,
                 ),
               ),
               Text(
-                (status.toLowerCase() == 'belum ada data sensor' ||
-                        (status.toLowerCase() == 'offline' && percentage == 0))
-                    ? '-- %'
-                    : '$percentage %',
+                unavailable ? '-- %' : '$percentage %',
                 key: const Key('dashboard_water_level_percentage'),
                 style: const TextStyle(
                   fontSize: 14,
@@ -75,7 +85,7 @@ class WaterLevelCard extends StatelessWidget {
           ClipRRect(
             borderRadius: BorderRadius.circular(4),
             child: LinearProgressIndicator(
-              value: percentage / 100.0,
+              value: unavailable ? 0.0 : (percentage / 100.0).clamp(0.0, 1.0),
               minHeight: 7,
               backgroundColor: const Color(0xFFE2E8F0),
               valueColor: const AlwaysStoppedAnimation<Color>(AppColors.primary),

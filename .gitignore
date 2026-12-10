@@ -56,4 +56,11 @@ app.*.map.json
 *.mobileprovision
 key.properties
 wifi_credentials.h
+esp32script/secrets.h
+secrets.h
+esp32script/build/
+*.passwd
+mosquitto.passwd
+deploy/mosquitto/data/
+deploy/mosquitto/log/
 

@@ -1,14 +1,16 @@
 import mqtt from 'mqtt';
 
-const BROKER_URL = 'mqtt://broker.hivemq.com:1883';
+const BROKER_URL = process.env.MQTT_BROKER_URL || 'mqtt://127.0.0.1:1883';
 const DATA_TOPIC = 'GerminationChamber/slave1/data';
 const CONTROL_TOPIC = 'GerminationChamber/slave1/control';
 
 console.log('=== MQTT Hardware-Independent Testing Harness ===');
-console.log(`Connecting to HiveMQ Broker: ${BROKER_URL}...`);
+console.log(`Connecting to Local Mosquitto Broker: ${BROKER_URL}...`);
 
 const client = mqtt.connect(BROKER_URL, {
   clientId: `test_harness_${Date.now()}`,
+  username: process.env.MQTT_USERNAME || undefined,
+  password: process.env.MQTT_PASSWORD || undefined,
   clean: true,
   connectTimeout: 10000,
 });

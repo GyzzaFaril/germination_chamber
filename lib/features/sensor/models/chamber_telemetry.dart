@@ -26,6 +26,22 @@ class ChamberTelemetry {
   // Water Level
   final WaterLevelTelemetry waterLevel;
 
+  // Schema v2 hardware fields (AHT20/BH1750/Soil V1.2 + Controller/Safety)
+  final double? humidityExact;
+  final double? lightLuxExact;
+  final int? soilMoistureRaw;
+  final double? soilMoisturePercent;
+  final bool hasTemperature;
+  final bool hasHumidity;
+  final bool hasLight;
+  final bool hasSoilMoisture;
+  final bool? aht20Valid;
+  final bool? bh1750Valid;
+  final bool? soilValid;
+  final String? controllerMode;
+  final String? controllerState;
+  final bool safetyOverride;
+
   const ChamberTelemetry({
     required this.slaveKey,
     required this.isOffline,
@@ -41,28 +57,72 @@ class ChamberTelemetry {
     required this.ambientLightLux,
     required this.lightStatus,
     required this.waterLevel,
+    this.humidityExact,
+    this.lightLuxExact,
+    this.soilMoistureRaw,
+    this.soilMoisturePercent,
+    this.hasTemperature = true,
+    this.hasHumidity = true,
+    this.hasLight = true,
+    this.hasSoilMoisture = false,
+    this.aht20Valid,
+    this.bh1750Valid,
+    this.soilValid,
+    this.controllerMode,
+    this.controllerState,
+    this.safetyOverride = false,
   });
 
   /// Kompatibilitas alias jika ada pemanggil lama
   String get deviceId => slaveKey;
 
-  /// Representasi string suhu untuk UI (contoh: "28.1" atau "--")
+  /// Representasi string suhu untuk UI (contoh: "25.3", "0.0", atau "--" bila tidak valid/tersedia)
   String get temperatureDisplay =>
-      (temperature == 0.0 && humidity == 0) ? '--' : temperature.toStringAsFixed(1);
+      !hasTemperature ? '--' : temperature.toStringAsFixed(1);
 
-  /// Representasi string kelembapan untuk UI (contoh: "83" atau "--")
-  String get humidityDisplay =>
-      (temperature == 0.0 && humidity == 0) ? '--' : '$humidity';
+  /// Representasi string kelembapan untuk UI (contoh: "97.8", "0.0", "83", atau "--")
+  String get humidityDisplay {
+    if (!hasHumidity) {
+      return '--';
+    }
+    if (humidityExact != null) return humidityExact!.toStringAsFixed(1);
+    return '$humidity';
+  }
 
-  /// Representasi string cahaya untuk UI monitoring (contoh: "7420" atau "--")
-  String get lightDisplay =>
-      (lightLux == 0 && temperature == 0.0) ? '--' : '$lightLux';
+  /// Representasi string cahaya untuk UI monitoring (contoh: "3.33", "0.00", "350.0", atau "--")
+  String get lightDisplay {
+    if (!hasLight) return '--';
+    if (lightLuxExact != null) {
+      return lightLuxExact! < 100
+          ? lightLuxExact!.toStringAsFixed(2)
+          : lightLuxExact!.toStringAsFixed(1);
+    }
+    return '$lightLux';
+  }
 
-  /// Representasi string cahaya untuk UI dashboard (contoh: "420" atau "--")
-  String get ambientLightDisplay =>
-      (ambientLightLux == 0 && temperature == 0.0) ? '--' : '$ambientLightLux';
+  /// Representasi string cahaya untuk UI dashboard
+  String get ambientLightDisplay {
+    if (!hasLight) return '--';
+    if (lightLuxExact != null) {
+      return lightLuxExact! < 100
+          ? lightLuxExact!.toStringAsFixed(2)
+          : lightLuxExact!.toStringAsFixed(1);
+    }
+    return '$ambientLightLux';
+  }
+
+  /// Representasi string soil moisture raw ADC
+  String get soilMoistureRawDisplay =>
+      (hasSoilMoisture && soilMoistureRaw != null) ? '$soilMoistureRaw' : '--';
+
+  /// Representasi string soil moisture percentage (atau 'Uncalibrated' / '--')
+  String get soilMoisturePercentDisplay {
+    if (!hasSoilMoisture) return '--';
+    if (soilMoisturePercent == null) return 'Uncalibrated';
+    return '${soilMoisturePercent!.toStringAsFixed(1)} %';
+  }
 
   /// Representasi string persentase water level untuk UI (contoh: "80 %" atau "-- %")
   String get waterLevelDisplay =>
-      waterLevel.percentage == 0 && temperature == 0.0 ? '-- %' : waterLevel.percentageDisplay;
+      !waterLevel.isAvailable ? '-- %' : waterLevel.percentageDisplay;
 }

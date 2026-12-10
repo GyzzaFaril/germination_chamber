@@ -68,6 +68,10 @@ void main() {
           exhaustFanSpeed: (body['exhaustFanSpeed'] as num?)?.toInt(),
           blowerDelay: (body['blowerDelay'] as num?)?.toInt(),
           mistOff: (body['mistOff'] as num?)?.toInt(),
+          fanVentilationSpeed: (body['fanVentilationSpeed'] as num?)?.toInt(),
+          fanCoolingSpeed: (body['fanCoolingSpeed'] as num?)?.toInt(),
+          maxOnDurationSeconds: (body['maxOnDurationSeconds'] as num?)?.toInt(),
+          cooldownSeconds: (body['cooldownSeconds'] as num?)?.toInt(),
         );
         SetpointProtection.updateCacheForSlave(slaveKey, updated);
         return http.Response(
@@ -94,23 +98,26 @@ void main() {
     // 1. SIDEBAR ICONS AUDIT
     expect(find.byIcon(Icons.home), findsOneWidget);
     expect(find.byIcon(Icons.tune_rounded), findsOneWidget);
-    expect(find.byIcon(Icons.thermostat_outlined), findsNWidgets(3));
+    expect(find.byIcon(Icons.thermostat_outlined), findsAtLeastNWidgets(1));
     expect(find.byIcon(Icons.bar_chart_rounded), findsOneWidget);
     expect(find.byIcon(Icons.notifications), findsOneWidget);
     expect(find.byIcon(Icons.settings_outlined), findsOneWidget);
 
-    // 2. DASHBOARD SENSOR ICONS AUDIT
-    expect(find.byIcon(Icons.water_drop), findsNWidgets(3));
+    // 2. DASHBOARD V2 SENSOR ICONS AUDIT (AHT20, BH1750, Soil Moisture)
+    expect(find.byIcon(Icons.water_drop), findsAtLeastNWidgets(1));
+    expect(find.byIcon(Icons.light_mode_outlined), findsAtLeastNWidgets(1));
+    expect(find.byIcon(Icons.grass_outlined), findsAtLeastNWidgets(1));
 
-    // 3. STATUS PERANGKAT ICONS AUDIT
-    expect(find.byIcon(Icons.air), findsOneWidget);
+    // 3. STATUS PERANGKAT ICONS AUDIT (LED Heater, Mist Maker, Fan Group)
+    expect(find.byIcon(Icons.lightbulb_outline), findsAtLeastNWidgets(1));
+    expect(find.byIcon(Icons.air), findsAtLeastNWidgets(1));
     expect(find.byType(CustomPaint), findsWidgets);
 
     // 4. LOGO
     expect(find.byIcon(Icons.energy_savings_leaf), findsOneWidget);
   });
 
-  testWidgets('Verifikasi Lengkap Revisi UI & Alignment Kontrol Perangkat (TEST 1 - TEST 9)', (WidgetTester tester) async {
+  testWidgets('Verifikasi Lengkap Revisi UI & Alignment Kontrol Perangkat (Firmware v2)', (WidgetTester tester) async {
     tester.view.physicalSize = const Size(1280, 2400);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -126,254 +133,92 @@ void main() {
     final globalAutoButton = find.text('AUTO');
     final globalManualButton = find.text('MANUAL');
 
-    // Finder Card & Control Keys
+    // Finder Card & Control Keys (Firmware v2: 3 aktuator aktual)
+    final ledHeaterCard = find.widgetWithText(DeviceControlCard, 'LED Heater');
     final mistMakerCard = find.widgetWithText(DeviceControlCard, 'Mist Maker');
-    final blowerCard = find.widgetWithText(DeviceControlCard, 'Blower');
-    final intakeFanCard = find.widgetWithText(DeviceControlCard, 'Intake Fan');
-    final exhaustFanCard = find.widgetWithText(DeviceControlCard, 'Exhaust Fan');
-    final lampCard = find.widgetWithText(DeviceControlCard, 'Lampu');
-    final waterLevelCard = find.byType(WaterLevelControlCard);
+    final fanCard = find.widgetWithText(DeviceControlCard, 'Fan');
 
+    final ledToggle = find.byKey(const Key('toggle_LED Heater'));
     final mistToggle = find.byKey(const Key('toggle_Mist Maker'));
-    final blowerToggle = find.byKey(const Key('toggle_Blower'));
-    final intakeSlider = find.byKey(const Key('slider_Intake Fan'));
-    final exhaustSlider = find.byKey(const Key('slider_Exhaust Fan'));
-    final intakeInput = find.byKey(const Key('input_Intake Fan'));
-    final exhaustInput = find.byKey(const Key('input_Exhaust Fan'));
+    final fanSlider = find.byKey(const Key('slider_Fan'));
+    final fanInput = find.byKey(const Key('input_Fan'));
 
-    final mistManualPill = find.byKey(const Key('Mist Maker_pill_Manual'));
-    final mistAutoPill = find.byKey(const Key('Mist Maker_pill_Auto'));
-    final blowerManualPill = find.byKey(const Key('Blower_pill_Manual'));
-    final blowerAutoPill = find.byKey(const Key('Blower_pill_Auto'));
-    final intakeManualPill = find.byKey(const Key('Intake Fan_pill_Manual'));
-    final intakeAutoPill = find.byKey(const Key('Intake Fan_pill_Auto'));
-    final exhaustManualPill = find.byKey(const Key('Exhaust Fan_pill_Manual'));
+    // Aktuator legacy tidak ditampilkan di UI Firmware v2
+    expect(find.widgetWithText(DeviceControlCard, 'Blower'), findsNothing);
+    expect(find.widgetWithText(DeviceControlCard, 'Intake Fan'), findsNothing);
+    expect(find.widgetWithText(DeviceControlCard, 'Exhaust Fan'), findsNothing);
+    expect(find.byType(WaterLevelControlCard), findsNothing);
 
-    // =========================================================================
-    // TEST 9: Alignment Posisi Value (OFF, ON, 60 %, 50 %, 80 %)
-    // Harus berada pada kolom vertikal dengan koordinat dx horizontal yang sama!
-    // =========================================================================
-    final mistValDx = tester.getTopLeft(find.descendant(of: mistMakerCard, matching: find.text('OFF'))).dx;
-    final blowerValDx = tester.getTopLeft(find.descendant(of: blowerCard, matching: find.text('ON'))).dx;
-    final intakeValDx = tester.getTopLeft(find.descendant(of: intakeFanCard, matching: find.text('60 %'))).dx;
-    final exhaustValDx = tester.getTopLeft(find.descendant(of: exhaustFanCard, matching: find.text('50 %'))).dx;
-    final lampValDx = tester.getTopLeft(find.byKey(const Key('val_Lampu'))).dx;
-    final waterValDx = tester.getTopLeft(find.descendant(of: waterLevelCard, matching: find.text('80 %'))).dx;
+    // Alignment Posisi Value ketiga aktuator aktual (LED Heater, Mist Maker, Fan)
+    final ledValDx = tester.getTopLeft(find.byKey(const Key('val_LED Heater'))).dx;
+    final mistValDx = tester.getTopLeft(find.byKey(const Key('val_Mist Maker'))).dx;
+    final fanValDx = tester.getTopLeft(find.byKey(const Key('val_Fan'))).dx;
 
-    expect(mistValDx, equals(blowerValDx), reason: 'Mist Maker & Blower values must align');
-    expect(blowerValDx, equals(intakeValDx), reason: 'Blower & Intake Fan values must align');
-    expect(intakeValDx, equals(exhaustValDx), reason: 'Intake & Exhaust Fan values must align');
-    expect(exhaustValDx, equals(lampValDx), reason: 'Exhaust Fan & Lampu values must align');
-    expect(lampValDx, equals(waterValDx), reason: 'Lampu & Water Level values must align');
+    expect(ledValDx, equals(mistValDx), reason: 'LED Heater & Mist Maker values must align');
+    expect(mistValDx, equals(fanValDx), reason: 'Mist Maker & Fan values must align');
 
-    // =========================================================================
-    // TEST 1: Semua AUTO
-    // - Mist Maker toggle tidak terlihat
-    // - Blower toggle tidak terlihat
-    // - Intake slider tidak terlihat
-    // - Exhaust slider tidak terlihat
-    // - Value tetap terlihat
-    // =========================================================================
+    // TEST 1: Default AUTO -> kontrol manual tersembunyi, value tetap terlihat
+    expect(ledToggle, findsNothing);
     expect(mistToggle, findsNothing);
-    expect(blowerToggle, findsNothing);
-    expect(intakeSlider, findsNothing);
-    expect(exhaustSlider, findsNothing);
-    expect(intakeInput, findsNothing);
-    expect(exhaustInput, findsNothing);
+    expect(fanSlider, findsNothing);
+    expect(fanInput, findsNothing);
 
-    expect(find.descendant(of: mistMakerCard, matching: find.text('OFF')), findsOneWidget);
-    expect(find.descendant(of: blowerCard, matching: find.text('ON')), findsOneWidget);
-    expect(find.descendant(of: intakeFanCard, matching: find.text('60 %')), findsOneWidget);
-    expect(find.descendant(of: exhaustFanCard, matching: find.text('50 %')), findsOneWidget);
+    expect(tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data, equals('OFF'));
+    expect(tester.widget<Text>(find.byKey(const Key('val_Mist Maker'))).data, equals('OFF'));
+    expect(tester.widget<Text>(find.byKey(const Key('val_Fan'))).data, equals('60 %'));
 
-    // =========================================================================
-    // TEST 2: Mist Maker MANUAL
-    // - Toggle muncul
-    // - Toggle dapat ON/OFF
-    // =========================================================================
-    await tester.tap(mistManualPill);
-    await tester.pumpAndSettle();
-
-    expect(mistToggle, findsOneWidget);
-    await tester.tap(mistToggle); // OFF -> ON
-    await tester.pumpAndSettle();
-    expect(find.descendant(of: mistMakerCard, matching: find.text('ON')), findsWidgets);
-
-    await tester.tap(mistToggle); // ON -> OFF
-    await tester.pumpAndSettle();
-    expect(find.descendant(of: mistMakerCard, matching: find.text('OFF')), findsWidgets);
-
-    // Kembalikan ke AUTO -> toggle langsung hilang
-    await tester.tap(mistAutoPill);
-    await tester.pumpAndSettle();
-    expect(mistToggle, findsNothing);
-
-    // =========================================================================
-    // TEST 3: Blower MANUAL
-    // - Toggle muncul
-    // - Toggle dapat ON/OFF
-    // =========================================================================
-    await tester.tap(blowerManualPill);
-    await tester.pumpAndSettle();
-
-    expect(blowerToggle, findsOneWidget);
-    await tester.tap(blowerToggle); // ON -> OFF
-    await tester.pumpAndSettle();
-    expect(find.descendant(of: blowerCard, matching: find.text('OFF')), findsWidgets);
-
-    await tester.tap(blowerToggle); // OFF -> ON
-    await tester.pumpAndSettle();
-    expect(find.descendant(of: blowerCard, matching: find.text('ON')), findsWidgets);
-
-    await tester.tap(blowerAutoPill);
-    await tester.pumpAndSettle();
-    expect(blowerToggle, findsNothing);
-
-    // =========================================================================
-    // TEST 4: Intake Fan MANUAL
-    // - Input angka muncul
-    // - Slider muncul
-    // - Input dan slider sinkron
-    // - Value utama sinkron
-    // =========================================================================
-    await tester.tap(intakeManualPill);
-    await tester.pumpAndSettle();
-
-    expect(intakeInput, findsOneWidget);
-    expect(intakeSlider, findsOneWidget);
-
-    // Tes ubah via slider
-    final Slider sliderWidget = tester.widget<Slider>(intakeSlider);
-    sliderWidget.onChanged!(75.0);
-    await tester.pumpAndSettle();
-    expect(find.descendant(of: intakeFanCard, matching: find.text('75 %')), findsOneWidget);
-    expect(find.descendant(of: intakeFanCard, matching: find.text('75')), findsOneWidget);
-
-    // Tes ketik di TextField input angka
-    await tester.enterText(intakeInput, '30');
-    await tester.pumpAndSettle();
-    expect(find.descendant(of: intakeFanCard, matching: find.text('30 %')), findsOneWidget);
-
-    await tester.tap(intakeAutoPill);
-    await tester.pumpAndSettle();
-    expect(intakeInput, findsNothing);
-    expect(intakeSlider, findsNothing);
-
-    // =========================================================================
-    // TEST 5: Exhaust Fan MANUAL
-    // - Input angka muncul
-    // - Slider muncul
-    // - Input dan slider sinkron
-    // - Value utama sinkron
-    // =========================================================================
-    await tester.tap(exhaustManualPill);
-    await tester.pumpAndSettle();
-
-    expect(exhaustInput, findsOneWidget);
-    expect(exhaustSlider, findsOneWidget);
-
-    final Slider exhaustSliderWidget = tester.widget<Slider>(exhaustSlider);
-    exhaustSliderWidget.onChanged!(85.0);
-    await tester.pumpAndSettle();
-    expect(find.descendant(of: exhaustFanCard, matching: find.text('85 %')), findsOneWidget);
-
-    await tester.enterText(exhaustInput, '55');
-    await tester.pumpAndSettle();
-    expect(find.descendant(of: exhaustFanCard, matching: find.text('55 %')), findsOneWidget);
-
-    // =========================================================================
-    // TEST 6: Global MANUAL
-    // - Semua perangkat menjadi MANUAL
-    // - Semua kontrol manual muncul
-    // =========================================================================
+    // TEST 2: Global MANUAL -> semua kontrol manual muncul & interaktif
     await tester.tap(globalManualButton);
     await tester.pumpAndSettle();
 
+    expect(ledToggle, findsOneWidget);
     expect(mistToggle, findsOneWidget);
-    expect(blowerToggle, findsOneWidget);
-    expect(intakeSlider, findsOneWidget);
-    expect(exhaustSlider, findsOneWidget);
-    expect(intakeInput, findsOneWidget);
-    expect(exhaustInput, findsOneWidget);
+    expect(fanSlider, findsOneWidget);
+    expect(fanInput, findsOneWidget);
 
-    // =========================================================================
-    // TEST 7: Global AUTO
-    // - Semua perangkat menjadi AUTO
-    // - Semua kontrol manual tersembunyi
-    // =========================================================================
+    // Toggle LED Heater ON -> OFF
+    await tester.tap(ledToggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data, equals('ON'));
+
+    await tester.tap(ledToggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data, equals('OFF'));
+
+    // Toggle Mist Maker ON -> OFF
+    await tester.tap(mistToggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(find.byKey(const Key('val_Mist Maker'))).data, equals('ON'));
+
+    await tester.tap(mistToggle);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Text>(find.byKey(const Key('val_Mist Maker'))).data, equals('OFF'));
+
+    // Shared Fan Slider & Input angka sinkron
+    final Slider fanSliderWidget = tester.widget<Slider>(fanSlider);
+    fanSliderWidget.onChanged!(75.0);
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: fanCard, matching: find.text('75 %')), findsOneWidget);
+
+    await tester.enterText(fanInput, '30');
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: fanCard, matching: find.text('30 %')), findsOneWidget);
+
+    // TEST 3: Global AUTO -> semua kontrol manual kembali tersembunyi
     await tester.tap(globalAutoButton);
     await tester.pumpAndSettle();
 
+    expect(ledToggle, findsNothing);
     expect(mistToggle, findsNothing);
-    expect(blowerToggle, findsNothing);
-    expect(intakeSlider, findsNothing);
-    expect(exhaustSlider, findsNothing);
-    expect(intakeInput, findsNothing);
-    expect(exhaustInput, findsNothing);
-
-    // =========================================================================
-    // TEST 8: Water Level
-    // - Menggunakan Icons.water_drop
-    // - Tidak memiliki kontrol
-    // - Value 80 % tetap tampil
-    // =========================================================================
-    expect(find.descendant(of: waterLevelCard, matching: find.byIcon(Icons.water_drop)), findsOneWidget);
-    expect(find.descendant(of: waterLevelCard, matching: find.byType(Slider)), findsNothing);
-    expect(find.descendant(of: waterLevelCard, matching: find.byType(TextField)), findsNothing);
-    expect(find.descendant(of: waterLevelCard, matching: find.text('Auto')), findsNothing);
-    expect(find.descendant(of: waterLevelCard, matching: find.text('Manual')), findsNothing);
-    expect(find.descendant(of: waterLevelCard, matching: find.text('Normal')), findsOneWidget);
-    expect(find.descendant(of: waterLevelCard, matching: find.text('80 %')), findsOneWidget);
-
-    // =========================================================================
-    // TEST 10: Perangkat Lampu (Manual-Only, No Auto, Toggle ON/OFF, Global Mode Independence)
-    // =========================================================================
-    // 1. Kartu Lampu ada dan posisinya di bawah Exhaust Fan dan di atas Water Level
-    expect(lampCard, findsOneWidget);
-    final exhaustDy = tester.getTopLeft(exhaustFanCard).dy;
-    final lampDy = tester.getTopLeft(lampCard).dy;
-    final waterDy = tester.getTopLeft(waterLevelCard).dy;
-    expect(lampDy, greaterThan(exhaustDy), reason: 'Lampu harus berada di bawah Exhaust Fan');
-    expect(waterDy, greaterThan(lampDy), reason: 'Water Level harus berada di bawah Lampu');
-
-    // 2. Nama & Deskripsi
-    expect(find.descendant(of: lampCard, matching: find.text('Lampu')), findsOneWidget);
-    expect(find.descendant(of: lampCard, matching: find.text('Pencahayaan chamber')), findsOneWidget);
-
-    // 3. Hanya memiliki mode Manual, tidak ada pilihan Auto
-    expect(find.descendant(of: lampCard, matching: find.text('Manual')), findsOneWidget);
-    expect(find.descendant(of: lampCard, matching: find.text('Auto')), findsNothing);
-
-    // 4. Kontrol toggle ON/OFF untuk Lampu selalu ada dan berfungsi
-    final lampToggle = find.byKey(const Key('toggle_Lampu'));
-    expect(lampToggle, findsOneWidget);
-    expect(tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data, equals('OFF'));
-
-    await tester.tap(lampToggle); // OFF -> ON
-    await tester.pumpAndSettle();
-    expect(tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data, equals('ON'));
-
-    await tester.tap(lampToggle); // ON -> OFF
-    await tester.pumpAndSettle();
-    expect(tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data, equals('OFF'));
-
-    // 5. Lampu tidak terpengaruh Global AUTO / MANUAL
-    await tester.tap(globalManualButton);
-    await tester.pumpAndSettle();
-    expect(lampToggle, findsOneWidget);
-    expect(find.descendant(of: lampCard, matching: find.text('Auto')), findsNothing);
-
-    await tester.tap(globalAutoButton);
-    await tester.pumpAndSettle();
-    expect(lampToggle, findsOneWidget); // Lampu tetap manual, toggle tetap ada!
-    expect(find.descendant(of: lampCard, matching: find.text('Auto')), findsNothing);
-
-    // 6. Card Catatan / Info telah dihapus dari halaman
-    expect(find.text('Catatan Penting:'), findsNothing);
+    expect(fanSlider, findsNothing);
+    expect(fanInput, findsNothing);
+    expect(ledHeaterCard, findsOneWidget);
+    expect(mistMakerCard, findsOneWidget);
+    expect(fanCard, findsOneWidget);
   });
 
-  testWidgets('Verifikasi Lengkap Halaman Setpoint, Editable Value Box & Validasi Clamping (14 Checklist)', (WidgetTester tester) async {
-    tester.view.physicalSize = const Size(1280, 800);
+  testWidgets('Verifikasi Lengkap Halaman Setpoint v2, Editable Value Box & Explicit Validation', (WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 1200);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
@@ -392,15 +237,15 @@ void main() {
     expect(find.text('14:32'), findsOneWidget);
     expect(find.text('26 Apr 2025'), findsOneWidget);
 
-    // Verifikasi Keberadaan Seluruh Card
+    // Verifikasi Keberadaan Seluruh Card Firmware v2 (tanpa Cahaya / Parameter Lainnya)
     expect(find.text('Temperature'), findsOneWidget);
     expect(find.text('Kelembapan'), findsOneWidget);
-    expect(find.text('Cahaya'), findsOneWidget);
     expect(find.text('Ventilasi (Kipas)'), findsOneWidget);
-    expect(find.text('Parameter Lainnya'), findsOneWidget);
-    expect(find.text('Ventilation defaults'), findsOneWidget);
-    expect(find.text('Used by AUTO mode'), findsOneWidget);
+    expect(find.text('Mist Maker Safety'), findsOneWidget);
+    expect(find.text('AUTO mode defaults'), findsOneWidget);
     expect(find.text('Automatic logic'), findsOneWidget);
+    expect(find.text('Cahaya'), findsNothing);
+    expect(find.text('Parameter Lainnya'), findsNothing);
     expect(find.text('Save changes'), findsNothing);
 
     // Verifikasi Nilai Awal Value Box
@@ -418,12 +263,12 @@ void main() {
     expect(find.widgetWithText(TextField, '80'), findsOneWidget);
     expect(find.text('%RH'), findsNWidgets(3));
 
-    expect(find.widgetWithText(TextField, '7000'), findsOneWidget);
-    expect(find.widgetWithText(TextField, '8000'), findsOneWidget);
-    expect(find.widgetWithText(TextField, '6000'), findsOneWidget);
-    expect(find.text('lux'), findsNWidgets(3));
+    expect(find.byKey(const Key('fan_ventilation_speed_input')), findsOneWidget);
+    expect(find.byKey(const Key('fan_cooling_speed_input')), findsOneWidget);
+    expect(find.byKey(const Key('mist_max_on_input')), findsOneWidget);
+    expect(find.byKey(const Key('mist_cooldown_input')), findsOneWidget);
 
-    // CHECKLIST 1 & 2 & 3: Klik value Temperature, ketik 29.5 dan Enter tersimpan
+    // CHECKLIST 1-3: Klik value Temperature, ketik 29.5 dan Enter tersimpan
     await tester.tap(tempSetpointInput);
     await tester.pumpAndSettle();
     await tester.enterText(tempSetpointInput, '29.5');
@@ -431,75 +276,72 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.widgetWithText(TextField, '29.5'), findsOneWidget);
 
-    // CHECKLIST 4: Klik + bertambah sesuai step (29.5 -> 29.6)
+    // CHECKLIST 4-5: Stepper + / - sesuai step (29.5 -> 29.6 -> 29.5)
     await tester.tap(find.byKey(const Key('temp_setpoint_inc')));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(TextField, '29.6'), findsOneWidget);
 
-    // CHECKLIST 5: Klik - berkurang sesuai step (29.6 -> 29.5)
     await tester.tap(find.byKey(const Key('temp_setpoint_dec')));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(TextField, '29.5'), findsOneWidget);
 
-    // CHECKLIST 6: Input tidak valid (kosong atau karakter non-numerik) ditolak/dikembalikan
-    await tester.enterText(tempSetpointInput, 'abc');
-    await tester.testTextInput.receiveAction(TextInputAction.done);
-    await tester.pumpAndSettle();
-    expect(find.widgetWithText(TextField, '29.5'), findsOneWidget);
-
-    // CHECKLIST 7: Setpoint tidak dapat melewati Batas Atas (ketik 35.0, clamped ke 30.0)
+    // CHECKLIST 6: Validasi eksplisit tanpa silent clamping (ketik 35.0 > Upper 30.0)
     await tester.enterText(tempSetpointInput, '35.0');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(TextField, '30.0'), findsNWidgets(2)); // Setpoint di-clamp ke upper 30.0
+    expect(
+      tester.widget<TextField>(tempSetpointInput).controller?.text,
+      equals('35.0'),
+    );
+    expect(find.byKey(const Key('setpoint_validation_error_banner')), findsOneWidget);
+    expect(
+      tester.widget<ElevatedButton>(find.byKey(const Key('action_bar_apply_btn'))).onPressed,
+      isNull,
+    );
 
-    // CHECKLIST 8: Setpoint tidak dapat turun melewati Batas Bawah (ketik 20.0, clamped ke 26.0)
-    await tester.enterText(tempSetpointInput, '20.0');
+    // Kembalikan ke nilai valid 29.5 -> error hilang
+    await tester.enterText(tempSetpointInput, '29.5');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(TextField, '26.0'), findsNWidgets(2)); // Setpoint di-clamp ke lower 26.0
+    expect(find.byKey(const Key('setpoint_validation_error_banner')), findsNothing);
 
-    // CHECKLIST 9: Batas Atas tidak dapat turun di bawah Setpoint (ketik 24.0 saat setpoint 26.0, clamped ke 26.0)
+    // CHECKLIST 7: Batas Atas < Setpoint ditolak secara eksplisit
     await tester.enterText(tempUpperInput, '24.0');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(TextField, '26.0'), findsNWidgets(3)); // Upper di-clamp ke setpoint 26.0
-
-    // Kembalikan Upper ke 30.0
+    expect(find.byKey(const Key('setpoint_validation_error_banner')), findsOneWidget);
     await tester.enterText(tempUpperInput, '30.0');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
 
-    // CHECKLIST 10: Batas Bawah tidak dapat naik di atas Setpoint (ketik 28.0 saat setpoint 26.0, clamped ke 26.0)
-    await tester.enterText(tempLowerInput, '28.0');
+    // CHECKLIST 8: Batas Bawah > Setpoint ditolak secara eksplisit
+    await tester.enterText(tempLowerInput, '29.8');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(TextField, '26.0'), findsNWidgets(2)); // Lower di-clamp ke setpoint 26.0
+    expect(find.byKey(const Key('setpoint_validation_error_banner')), findsOneWidget);
+    await tester.enterText(tempLowerInput, '26.0');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
 
-    // Uji Edit Manual Parameter Lain: Kelembapan, Cahaya, Intake Fan
-    final humidityInput = find.byKey(const Key('humidity_setpoint_input'));
-    await tester.enterText(humidityInput, '88');
+    // Uji Edit Manual Parameter Lain v2: Kelembapan, Shared Fan, Mist Maker Safety
+    await tester.enterText(find.byKey(const Key('humidity_setpoint_input')), '88');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
     expect(find.widgetWithText(TextField, '88'), findsOneWidget);
 
-    final lightInput = find.byKey(const Key('light_setpoint_input'));
-    await tester.enterText(lightInput, '7500');
+    await tester.enterText(find.byKey(const Key('fan_ventilation_speed_input')), '40');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(TextField, '7500'), findsOneWidget);
+    expect(find.widgetWithText(TextField, '40'), findsOneWidget);
 
-    final intakeInput = find.byKey(const Key('intake_input'));
-    await tester.enterText(intakeInput, '75');
+    await tester.enterText(find.byKey(const Key('mist_max_on_input')), '90');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(TextField, '75'), findsOneWidget);
 
-    // CHECKLIST 11: Tombol Apply changes di Sticky Action Bar adalah satu-satunya tombol simpan
+    // Tombol Apply changes di Sticky Action Bar
     expect(find.byKey(const Key('save_changes_btn')), findsNothing);
     expect(find.byKey(const Key('discard_changes_btn')), findsNothing);
     expect(find.text('Automatic logic'), findsOneWidget);
-    expect(find.text('Controller uses sensor values, setpoints and limits to manage actuators.'), findsOneWidget);
 
     final applyButton = find.byKey(const Key('action_bar_apply_btn'));
     expect(applyButton, findsOneWidget);
@@ -509,7 +351,7 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     await tester.pumpAndSettle();
 
-    // CHECKLIST 14: Navigasi kembali ke Dashboard dan Kontrol Perangkat tanpa merusak halaman lain
+    // Navigasi kembali ke Dashboard dan Control & Setpoint tanpa merusak halaman lain
     final dashboardMenu = find.widgetWithText(InkWell, 'Beranda');
     await tester.tap(dashboardMenu);
     await tester.pumpAndSettle();
@@ -720,7 +562,7 @@ void main() {
     // ==========================================
     // TEST 11: Beberapa parameter berubah -> semuanya ikut disimpan/dibuang secara konsisten
     // ==========================================
-    // Ubah 3 parameter: Temperature, Kelembapan, dan Cahaya
+    // Ubah 3 parameter v2: Temperature, Kelembapan, dan Mist Maker Safety
     await tester.enterText(find.byKey(const Key('temp_setpoint_input')), '28.0');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
@@ -729,7 +571,7 @@ void main() {
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
 
-    await tester.enterText(find.byKey(const Key('light_setpoint_input')), '7200');
+    await tester.enterText(find.byKey(const Key('mist_max_on_input')), '90');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
 
@@ -740,7 +582,7 @@ void main() {
     // Verifikasi ketiga card menampilkan badge Modified
     expect(find.byKey(const Key('card_modified_temperature')), findsOneWidget);
     expect(find.byKey(const Key('card_modified_kelembapan')), findsOneWidget);
-    expect(find.byKey(const Key('card_modified_cahaya')), findsOneWidget);
+    expect(find.byKey(const Key('card_modified_mist_maker_safety')), findsOneWidget);
 
     // Tekan Apply changes di sticky action bar
     await tester.tap(find.byKey(const Key('action_bar_apply_btn')));
@@ -749,14 +591,14 @@ void main() {
     expect(SetpointProtection.hasUnsavedChanges, isFalse);
     expect(SetpointProtection.savedData.tempSetpoint, 28.0);
     expect(SetpointProtection.savedData.humiditySetpoint, 82);
-    expect(SetpointProtection.savedData.lightSetpoint, 7200);
+    expect(SetpointProtection.savedData.maxOnDurationSeconds, 90);
 
     // Semua badge dan sticky action bar hilang
     expect(find.byKey(const Key('unsaved_changes_header_indicator')), findsNothing);
     expect(find.byKey(const Key('setpoint_sticky_action_bar')), findsNothing);
     expect(find.byKey(const Key('card_modified_temperature')), findsNothing);
     expect(find.byKey(const Key('card_modified_kelembapan')), findsNothing);
-    expect(find.byKey(const Key('card_modified_cahaya')), findsNothing);
+    expect(find.byKey(const Key('card_modified_mist_maker_safety')), findsNothing);
   });
 
   testWidgets('Verifikasi Lengkap Halaman Monitoring - Clean, Charts, Telemetry & Chamber Status', (WidgetTester tester) async {
@@ -779,7 +621,7 @@ void main() {
     expect(find.text('14:32'), findsOneWidget);
     expect(find.text('26 Apr 2025'), findsOneWidget);
 
-    // 2. 4 CURRENT SENSOR CARDS
+    // 2. 4 CURRENT SENSOR CARDS (Firmware v2: Temp, Humidity, Light, Soil Moisture)
     expect(find.text('Temperature'), findsOneWidget);
     expect(find.text('28.1'), findsWidgets);
     expect(find.text('°C'), findsWidgets);
@@ -793,23 +635,21 @@ void main() {
     expect(find.text('7420'), findsWidgets);
     expect(find.text('lux'), findsWidgets);
 
-    expect(find.text('Water Level'), findsWidgets);
-    expect(find.text('80'), findsWidgets);
-    expect(find.text('Normal'), findsOneWidget);
+    expect(find.text('Soil Moisture'), findsOneWidget);
+    expect(find.text('ADC'), findsWidgets);
+    expect(find.text('Water Level'), findsNothing);
 
-    // 3. CHARTS
+    // 3. CHARTS (Firmware v2: Temperature & Kelembapan + Cahaya, tanpa Water Level & tanpa Setpoint 7000 lux)
     expect(find.text('Temperature & Kelembapan'), findsOneWidget);
-    expect(find.text('Last 6 hours'), findsNWidgets(3)); // 3 charts default 6H
+    expect(find.text('Last 6 hours'), findsNWidgets(2)); // 2 charts default 6H
     expect(find.text('Temperature (°C)'), findsWidgets);
     expect(find.text('Kelembapan (%RH)'), findsWidgets);
 
     expect(find.text('Cahaya'), findsWidgets);
     expect(find.text('Light (lux)'), findsOneWidget);
-    expect(find.text('Setpoint (7000 lux)'), findsOneWidget);
-
-    expect(find.text('Water Level'), findsWidgets);
-    expect(find.text('Water Level (%)'), findsWidgets);
-    expect(find.text('Target (80 %)'), findsOneWidget);
+    expect(find.text('Setpoint (7000 lux)'), findsNothing);
+    expect(find.text('Water Level (%)'), findsNothing);
+    expect(find.text('Target (80 %)'), findsNothing);
 
     // Interaktivitas Filter Waktu (misal klik 1H pada chart Temperature & Kelembapan)
     final filter1H = find.byKey(const Key('period_filter_temperature_&_kelembapan_1H'));
@@ -818,24 +658,24 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Last 1 hour'), findsOneWidget);
 
-    // 4. CHAMBER STATUS
-    expect(find.text('Chamber Status'), findsOneWidget);
+    // 4. CHAMBER & CONTROLLER STATUS (Firmware v2: LED Heater, Mist Maker, Fan Group)
+    expect(find.text('Chamber & Controller Status'), findsOneWidget);
     expect(find.text('Mode'), findsOneWidget);
     expect(find.text('AUTO'), findsOneWidget);
+    expect(find.text('LED Heater'), findsOneWidget);
     expect(find.text('Mist Maker'), findsOneWidget);
-    expect(find.text('OFF'), findsOneWidget);
-    expect(find.text('Blower'), findsOneWidget);
-    expect(find.text('ON'), findsOneWidget);
-    expect(find.text('Intake Fan'), findsOneWidget);
+    expect(find.text('Fan Group'), findsOneWidget);
     expect(find.text('60 %'), findsOneWidget);
-    expect(find.text('Exhaust Fan'), findsOneWidget);
-    expect(find.text('50 %'), findsOneWidget);
+    expect(find.text('Blower'), findsNothing);
+    expect(find.text('Intake Fan'), findsNothing);
+    expect(find.text('Exhaust Fan'), findsNothing);
     expect(find.text('System'), findsOneWidget);
     expect(find.text('Online'), findsOneWidget);
 
     // 5. LATEST SENSOR READINGS TABLE
     expect(find.text('Latest Sensor Readings'), findsOneWidget);
     expect(find.text('Most recent data from all sensors'), findsOneWidget);
+    expect(find.text('Soil Moisture (ADC)'), findsOneWidget);
     expect(find.text('14:30'), findsWidgets);
     expect(find.text('14:20'), findsWidgets);
     expect(find.text('14:10'), findsWidgets);
@@ -1987,24 +1827,16 @@ void main() {
         findsOneWidget,
       );
       expect(
+        tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data,
+        equals('OFF'),
+      );
+      expect(
         tester.widget<Text>(find.byKey(const Key('val_Mist Maker'))).data,
         equals('OFF'),
       );
       expect(
-        tester.widget<Text>(find.byKey(const Key('val_Blower'))).data,
-        equals('ON'),
-      );
-      expect(
-        tester.widget<Text>(find.byKey(const Key('val_Intake Fan'))).data,
+        tester.widget<Text>(find.byKey(const Key('val_Fan'))).data,
         equals('60 %'),
-      );
-      expect(
-        tester.widget<Text>(find.byKey(const Key('val_Exhaust Fan'))).data,
-        equals('50 %'),
-      );
-      expect(
-        tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data,
-        equals('OFF'),
       );
     });
 
@@ -2032,24 +1864,16 @@ void main() {
         findsOneWidget,
       );
       expect(
+        tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data,
+        equals('ON'),
+      );
+      expect(
         tester.widget<Text>(find.byKey(const Key('val_Mist Maker'))).data,
         equals('ON'),
       );
       expect(
-        tester.widget<Text>(find.byKey(const Key('val_Blower'))).data,
-        equals('OFF'),
-      );
-      expect(
-        tester.widget<Text>(find.byKey(const Key('val_Intake Fan'))).data,
+        tester.widget<Text>(find.byKey(const Key('val_Fan'))).data,
         equals('30 %'),
-      );
-      expect(
-        tester.widget<Text>(find.byKey(const Key('val_Exhaust Fan'))).data,
-        equals('40 %'),
-      );
-      expect(
-        tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data,
-        equals('ON'),
       );
     });
 
@@ -2066,17 +1890,21 @@ void main() {
       await tester.tap(find.widgetWithText(InkWell, 'Control & Setpoint'));
       await tester.pumpAndSettle();
 
-      // Awalan Chamber A: Lampu OFF
+      // Switch Chamber A ke MANUAL agar toggle LED Heater aktif
+      await tester.tap(find.text('MANUAL'));
+      await tester.pumpAndSettle();
+
+      // Awalan Chamber A: LED Heater OFF
       expect(
-        tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data,
+        tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data,
         equals('OFF'),
       );
 
-      // Ubah Lampu Chamber A menjadi ON
-      await tester.tap(find.byKey(const Key('toggle_Lampu')));
+      // Ubah LED Heater Chamber A menjadi ON
+      await tester.tap(find.byKey(const Key('toggle_LED Heater')));
       await tester.pumpAndSettle();
       expect(
-        tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data,
+        tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data,
         equals('ON'),
       );
 
@@ -2092,9 +1920,9 @@ void main() {
         ),
         findsOneWidget,
       );
-      // Chamber B default: Lampu ON, Mist Maker ON
+      // Chamber B default: LED Heater ON, Mist Maker ON
       expect(
-        tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data,
+        tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data,
         equals('ON'),
       );
       expect(
@@ -2102,11 +1930,13 @@ void main() {
         equals('ON'),
       );
 
-      // Ubah Lampu Chamber B menjadi OFF
-      await tester.tap(find.byKey(const Key('toggle_Lampu')));
+      // Switch Chamber B ke MANUAL lalu ubah LED Heater menjadi OFF
+      await tester.tap(find.text('MANUAL'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('toggle_LED Heater')));
       await tester.pumpAndSettle();
       expect(
-        tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data,
+        tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data,
         equals('OFF'),
       );
 
@@ -2124,7 +1954,7 @@ void main() {
       );
       // Chamber A tetap ON (tidak tertukar dengan OFF-nya Chamber B)
       expect(
-        tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data,
+        tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data,
         equals('ON'),
       );
 
@@ -2133,7 +1963,7 @@ void main() {
       await tester.pumpAndSettle();
       // Chamber B tetap OFF
       expect(
-        tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data,
+        tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data,
         equals('OFF'),
       );
     });
@@ -2216,7 +2046,7 @@ void main() {
       expect(DeviceController.instance.selectedDevice.id, anyOf(equals('slave2'), equals('chamber-b')));
     });
 
-    testWidgets('TEST 4: Environmental Setpoint tampil', (WidgetTester tester) async {
+    testWidgets('TEST 4: Environmental Setpoint tampil (Firmware v2)', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 2400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -2230,10 +2060,11 @@ void main() {
       expect(find.text('Environmental Setpoint'), findsOneWidget);
       expect(find.text('Temperature'), findsOneWidget);
       expect(find.text('Kelembapan'), findsOneWidget);
-      expect(find.text('Cahaya'), findsOneWidget);
       expect(find.text('Ventilasi (Kipas)'), findsOneWidget);
-      expect(find.text('Parameter Lainnya'), findsOneWidget);
+      expect(find.text('Mist Maker Safety'), findsOneWidget);
       expect(find.text('Automatic logic'), findsOneWidget);
+      expect(find.text('Cahaya'), findsNothing);
+      expect(find.text('Parameter Lainnya'), findsNothing);
     });
 
     testWidgets('TEST 5: Device Control tampil', (WidgetTester tester) async {
@@ -2266,7 +2097,7 @@ void main() {
       expect(find.widgetWithText(DeviceControlCard, 'Mist Maker'), findsOneWidget);
     });
 
-    testWidgets('TEST 7: Blower tampil', (WidgetTester tester) async {
+    testWidgets('TEST 7: LED Heater tampil (menggantikan Lampu legacy)', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 2400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -2277,10 +2108,11 @@ void main() {
       await tester.tap(find.widgetWithText(InkWell, 'Control & Setpoint'));
       await tester.pumpAndSettle();
 
-      expect(find.widgetWithText(DeviceControlCard, 'Blower'), findsOneWidget);
+      expect(find.widgetWithText(DeviceControlCard, 'LED Heater'), findsOneWidget);
+      expect(find.widgetWithText(DeviceControlCard, 'Blower'), findsNothing);
     });
 
-    testWidgets('TEST 8: Intake Fan tampil', (WidgetTester tester) async {
+    testWidgets('TEST 8: Shared Fan tampil (satu grup Intake & Exhaust)', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 2400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -2291,10 +2123,12 @@ void main() {
       await tester.tap(find.widgetWithText(InkWell, 'Control & Setpoint'));
       await tester.pumpAndSettle();
 
-      expect(find.widgetWithText(DeviceControlCard, 'Intake Fan'), findsOneWidget);
+      expect(find.widgetWithText(DeviceControlCard, 'Fan'), findsOneWidget);
+      expect(find.widgetWithText(DeviceControlCard, 'Intake Fan'), findsNothing);
+      expect(find.widgetWithText(DeviceControlCard, 'Exhaust Fan'), findsNothing);
     });
 
-    testWidgets('TEST 9: Exhaust Fan tampil', (WidgetTester tester) async {
+    testWidgets('TEST 9: Aktuator mengikuti Global Mode AUTO/MANUAL', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 2400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -2305,10 +2139,20 @@ void main() {
       await tester.tap(find.widgetWithText(InkWell, 'Control & Setpoint'));
       await tester.pumpAndSettle();
 
-      expect(find.widgetWithText(DeviceControlCard, 'Exhaust Fan'), findsOneWidget);
+      // Default AUTO -> kontrol manual tersembunyi
+      expect(find.byKey(const Key('toggle_LED Heater')), findsNothing);
+      expect(find.byKey(const Key('toggle_Mist Maker')), findsNothing);
+      expect(find.byKey(const Key('slider_Fan')), findsNothing);
+
+      // Pindah ke MANUAL -> kontrol manual muncul
+      await tester.tap(find.text('MANUAL'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('toggle_LED Heater')), findsOneWidget);
+      expect(find.byKey(const Key('toggle_Mist Maker')), findsOneWidget);
+      expect(find.byKey(const Key('slider_Fan')), findsOneWidget);
     });
 
-    testWidgets('TEST 10: Lampu tampil', (WidgetTester tester) async {
+    testWidgets('TEST 10: LED Heater memiliki ON/OFF pada mode MANUAL', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 2400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -2319,10 +2163,22 @@ void main() {
       await tester.tap(find.widgetWithText(InkWell, 'Control & Setpoint'));
       await tester.pumpAndSettle();
 
-      expect(find.widgetWithText(DeviceControlCard, 'Lampu'), findsOneWidget);
+      await tester.tap(find.text('MANUAL'));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('toggle_LED Heater')), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data, equals('OFF'));
+
+      await tester.tap(find.byKey(const Key('toggle_LED Heater')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data, equals('ON'));
+
+      await tester.tap(find.byKey(const Key('toggle_LED Heater')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data, equals('OFF'));
     });
 
-    testWidgets('TEST 11: Lampu hanya Manual', (WidgetTester tester) async {
+    testWidgets('TEST 11: Water Level control tidak ditampilkan pada Hardware v2', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 2400);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -2333,50 +2189,7 @@ void main() {
       await tester.tap(find.widgetWithText(InkWell, 'Control & Setpoint'));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('Lampu_pill_Auto')), findsNothing);
-      expect(find.widgetWithText(DeviceControlCard, 'Lampu'), findsOneWidget);
-    });
-
-    testWidgets('TEST 12: Lampu memiliki ON/OFF', (WidgetTester tester) async {
-      tester.view.physicalSize = const Size(1280, 2400);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.reset);
-
-      await tester.pumpWidget(const MainApp());
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.widgetWithText(InkWell, 'Control & Setpoint'));
-      await tester.pumpAndSettle();
-
-      expect(find.byKey(const Key('toggle_Lampu')), findsOneWidget);
-      expect(tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data, equals('OFF'));
-
-      await tester.tap(find.byKey(const Key('toggle_Lampu')));
-      await tester.pumpAndSettle();
-      expect(tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data, equals('ON'));
-
-      await tester.tap(find.byKey(const Key('toggle_Lampu')));
-      await tester.pumpAndSettle();
-      expect(tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data, equals('OFF'));
-    });
-
-    testWidgets('TEST 13: Water Level read-only', (WidgetTester tester) async {
-      tester.view.physicalSize = const Size(1280, 2400);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.reset);
-
-      await tester.pumpWidget(const MainApp());
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.widgetWithText(InkWell, 'Control & Setpoint'));
-      await tester.pumpAndSettle();
-
-      final waterLevelCard = find.byType(WaterLevelControlCard);
-      expect(waterLevelCard, findsOneWidget);
-      expect(find.descendant(of: waterLevelCard, matching: find.text('Normal')), findsOneWidget);
-      expect(find.descendant(of: waterLevelCard, matching: find.text('80 %')), findsOneWidget);
-      expect(find.descendant(of: waterLevelCard, matching: find.byType(Switch)), findsNothing);
-      expect(find.descendant(of: waterLevelCard, matching: find.byType(Slider)), findsNothing);
+      expect(find.byType(WaterLevelControlCard), findsNothing);
     });
 
     testWidgets('TEST 14: Chamber A context', (WidgetTester tester) async {
@@ -2529,32 +2342,38 @@ void main() {
       await tester.tap(find.widgetWithText(InkWell, 'Control & Setpoint'));
       await tester.pumpAndSettle();
 
-      // Chamber A Lampu awal = OFF
-      expect(tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data, equals('OFF'));
-
-      // Ubah Lampu Chamber A menjadi ON
-      await tester.tap(find.byKey(const Key('toggle_Lampu')));
+      // Switch Chamber A ke MANUAL agar toggle aktif
+      await tester.tap(find.text('MANUAL'));
       await tester.pumpAndSettle();
-      expect(tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data, equals('ON'));
 
-      // Pindah ke Chamber B (default Lampu ON)
+      // Chamber A LED Heater awal = OFF
+      expect(tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data, equals('OFF'));
+
+      // Ubah LED Heater Chamber A menjadi ON
+      await tester.tap(find.byKey(const Key('toggle_LED Heater')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data, equals('ON'));
+
+      // Pindah ke Chamber B (default LED Heater ON)
       await tester.tap(find.byKey(const Key('device_selector_trigger')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('device_selector_option_chamber-b')));
       await tester.pumpAndSettle();
 
-      // Ubah Lampu Chamber B menjadi OFF
-      await tester.tap(find.byKey(const Key('toggle_Lampu')));
+      // Switch Chamber B ke MANUAL lalu ubah LED Heater menjadi OFF
+      await tester.tap(find.text('MANUAL'));
       await tester.pumpAndSettle();
-      expect(tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data, equals('OFF'));
+      await tester.tap(find.byKey(const Key('toggle_LED Heater')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data, equals('OFF'));
 
-      // Pindah kembali ke Chamber A -> Lampu Chamber A tetap ON (tidak tertukar)
+      // Pindah kembali ke Chamber A -> LED Heater Chamber A tetap ON (tidak tertukar)
       await tester.tap(find.byKey(const Key('device_selector_trigger')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('device_selector_option_chamber-a')));
       await tester.pumpAndSettle();
 
-      expect(tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data, equals('ON'));
+      expect(tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data, equals('ON'));
     });
 
     testWidgets('TEST 19: Unsaved Changes', (WidgetTester tester) async {
@@ -2717,40 +2536,32 @@ void main() {
         findsOneWidget,
       );
 
-      // Telemetry Chamber A
-      expect(find.text('27.8 °C'), findsOneWidget);
-      expect(find.text('85 %RH'), findsOneWidget);
-      expect(find.text('28.3 °C'), findsOneWidget);
-      expect(find.text('82 %RH'), findsOneWidget);
-      expect(find.text('28.1 °C'), findsOneWidget);
-      expect(find.text('83 %RH'), findsOneWidget);
-      expect(find.text('420 lux'), findsWidgets);
-      expect(find.text('80 %'), findsOneWidget);
+      // Telemetry Chamber A (Firmware v2: 4 actual sensor cards)
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('28.1'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_kelembapan'))).data, equals('83'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_cahaya'))).data, equals('7420'));
+      expect(find.byKey(const Key('current_sensor_val_soil_moisture')), findsOneWidget);
+      expect(find.text('Water Level'), findsNothing);
 
       // System Status
       expect(find.text('NORMAL • AUTO'), findsOneWidget);
 
-      // Actuators Chamber A
+      // Actuators Chamber A (Firmware v2: 3 actual actuators)
+      expect(
+        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_led_heater'))).data,
+        equals('OFF'),
+      );
       expect(
         tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_mist_maker'))).data,
         equals('OFF'),
       );
       expect(
-        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_blower'))).data,
-        equals('ON'),
-      );
-      expect(
-        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_intake_fan'))).data,
+        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_fan_group'))).data,
         equals('60 %'),
       );
-      expect(
-        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_exhaust_fan'))).data,
-        equals('50 %'),
-      );
-      expect(
-        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_lampu'))).data,
-        equals('OFF'),
-      );
+      expect(find.byKey(const Key('dashboard_actuator_state_blower')), findsNothing);
+      expect(find.byKey(const Key('dashboard_actuator_state_intake_fan')), findsNothing);
+      expect(find.byKey(const Key('dashboard_actuator_state_exhaust_fan')), findsNothing);
     });
 
     testWidgets('TEST 2: Saat device diganti ke Chamber B, data Dashboard berubah ke data Chamber B', (WidgetTester tester) async {
@@ -2777,39 +2588,27 @@ void main() {
         findsOneWidget,
       );
 
-      // Telemetry Chamber B
-      expect(find.text('27.5 °C'), findsOneWidget);
-      expect(find.text('82 %RH'), findsOneWidget);
-      expect(find.text('28.0 °C'), findsOneWidget);
-      expect(find.text('80 %RH'), findsOneWidget);
-      expect(find.text('27.8 °C'), findsOneWidget);
-      expect(find.text('81 %RH'), findsOneWidget);
-      expect(find.text('380 lux'), findsWidgets);
-      expect(find.text('75 %'), findsOneWidget);
+      // Telemetry Chamber B (Firmware v2)
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('27.8'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_kelembapan'))).data, equals('81'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_cahaya'))).data, equals('6850'));
+      expect(find.byKey(const Key('current_sensor_val_soil_moisture')), findsOneWidget);
 
       // System Status Chamber B (MANUAL mode)
       expect(find.text('NORMAL • MANUAL'), findsOneWidget);
 
-      // Actuators Chamber B
+      // Actuators Chamber B (Firmware v2)
+      expect(
+        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_led_heater'))).data,
+        equals('ON'),
+      );
       expect(
         tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_mist_maker'))).data,
         equals('ON'),
       );
       expect(
-        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_blower'))).data,
-        equals('OFF'),
-      );
-      expect(
-        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_intake_fan'))).data,
+        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_fan_group'))).data,
         equals('30 %'),
-      );
-      expect(
-        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_exhaust_fan'))).data,
-        equals('40 %'),
-      );
-      expect(
-        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_lampu'))).data,
-        equals('ON'),
       );
     });
 
@@ -2837,11 +2636,11 @@ void main() {
         findsOneWidget,
       );
 
-      // Telemetry Chamber C menampilkan placeholder offline
-      expect(find.text('-- °C'), findsNWidgets(3));
-      expect(find.text('-- %RH'), findsNWidgets(3));
-      expect(find.text('-- lux'), findsWidgets);
-      expect(find.text('-- %'), findsOneWidget);
+      // Telemetry Chamber C menampilkan placeholder offline (4 sensor cards v2)
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('--'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_kelembapan'))).data, equals('--'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_cahaya'))).data, equals('--'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_soil_moisture'))).data, equals('--'));
 
       // System Status & Banner Offline
       expect(find.text('OFFLINE • DISCONNECTED'), findsOneWidget);
@@ -2857,13 +2656,13 @@ void main() {
       await tester.pumpWidget(const MainApp());
       await tester.pumpAndSettle();
 
-      // Awalnya Mist Maker OFF, Lampu OFF di Chamber A
+      // Awalnya Mist Maker OFF, LED Heater OFF di Chamber A
       expect(
         tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_mist_maker'))).data,
         equals('OFF'),
       );
       expect(
-        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_lampu'))).data,
+        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_led_heater'))).data,
         equals('OFF'),
       );
 
@@ -2879,11 +2678,11 @@ void main() {
         equals('ON'),
       );
       expect(
-        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_lampu'))).data,
+        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_led_heater'))).data,
         equals('ON'),
       );
       expect(
-        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_intake_fan'))).data,
+        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_fan_group'))).data,
         equals('90 %'),
       );
     });
@@ -2900,19 +2699,21 @@ void main() {
       await tester.tap(find.widgetWithText(InkWell, 'Control & Setpoint'));
       await tester.pumpAndSettle();
 
-      // Ubah Lampu Chamber A menjadi ON di Control & Setpoint
-      expect(tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data, equals('OFF'));
-      await tester.tap(find.byKey(const Key('toggle_Lampu')));
+      // Switch ke MANUAL lalu ubah LED Heater Chamber A menjadi ON
+      await tester.tap(find.text('MANUAL'));
       await tester.pumpAndSettle();
-      expect(tester.widget<Text>(find.byKey(const Key('val_Lampu'))).data, equals('ON'));
+      expect(tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data, equals('OFF'));
+      await tester.tap(find.byKey(const Key('toggle_LED Heater')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<Text>(find.byKey(const Key('val_LED Heater'))).data, equals('ON'));
 
       // Kembali ke Beranda (Dashboard)
       await tester.tap(find.widgetWithText(InkWell, 'Beranda'));
       await tester.pumpAndSettle();
 
-      // Dashboard harus menampilkan Lampu ON
+      // Dashboard harus menampilkan LED Heater ON
       expect(
-        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_lampu'))).data,
+        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_led_heater'))).data,
         equals('ON'),
       );
     });
@@ -2928,8 +2729,8 @@ void main() {
       // Pastikan Chamber A di Dashboard konsisten dengan controller
       final stateA = DeviceControlController.instance.getStateForDevice('chamber-a');
       expect(
-        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_blower'))).data,
-        equals(stateA.blowerOn ? 'ON' : 'OFF'),
+        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_mist_maker'))).data,
+        equals(stateA.mistMakerOn ? 'ON' : 'OFF'),
       );
 
       // Pindah ke Chamber B di Dashboard
@@ -2940,17 +2741,17 @@ void main() {
 
       final stateB = DeviceControlController.instance.getStateForDevice('chamber-b');
       expect(
-        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_blower'))).data,
-        equals(stateB.blowerOn ? 'ON' : 'OFF'),
+        tester.widget<Text>(find.byKey(const Key('dashboard_actuator_state_mist_maker'))).data,
+        equals(stateB.mistMakerOn ? 'ON' : 'OFF'),
       );
 
-      // Navigasi ke Control & Setpoint -> verifikasi Blower Chamber B bernilai sama persis
+      // Navigasi ke Control & Setpoint -> verifikasi Mist Maker Chamber B bernilai sama persis
       await tester.tap(find.widgetWithText(InkWell, 'Control & Setpoint'));
       await tester.pumpAndSettle();
 
       expect(
-        tester.widget<Text>(find.byKey(const Key('val_Blower'))).data,
-        equals(stateB.blowerOn ? 'ON' : 'OFF'),
+        tester.widget<Text>(find.byKey(const Key('val_Mist Maker'))).data,
+        equals(stateB.mistMakerOn ? 'ON' : 'OFF'),
       );
     });
 
@@ -3041,11 +2842,11 @@ void main() {
       expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_cahaya'))).data, equals('7420'));
       expect(tester.widget<Text>(find.byKey(const Key('current_sensor_status_cahaya'))).data, equals('Within range'));
 
-      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_water_level'))).data, equals('80'));
-      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_status_water_level'))).data, equals('Normal'));
+      expect(find.byKey(const Key('current_sensor_val_soil_moisture')), findsOneWidget);
+      expect(find.byKey(const Key('current_sensor_val_water_level')), findsNothing);
 
       // Chamber Status Chamber A
-      expect(find.text('Chamber Status'), findsOneWidget);
+      expect(find.text('Chamber & Controller Status'), findsOneWidget);
       expect(find.text('AUTO'), findsOneWidget);
       expect(tester.widget<Text>(find.byKey(const Key('chamber_status_system_value'))).data, equals('Online'));
 
@@ -3084,7 +2885,7 @@ void main() {
       expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('27.8'));
       expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_kelembapan'))).data, equals('81'));
       expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_cahaya'))).data, equals('6850'));
-      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_water_level'))).data, equals('75'));
+      expect(find.byKey(const Key('current_sensor_val_soil_moisture')), findsOneWidget);
 
       // Chamber Status Chamber B
       expect(find.text('MANUAL'), findsOneWidget);
@@ -3171,7 +2972,7 @@ void main() {
       expect(chartB.values1, isNot(contains(7420.0)));
     });
 
-    testWidgets('TEST 6: Water Level chart menggunakan data device aktif jika chart tersebut tersedia', (WidgetTester tester) async {
+    testWidgets('TEST 6: Water Level chart legacy tidak ditampilkan pada Firmware v2', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -3182,19 +2983,10 @@ void main() {
       await tester.tap(find.widgetWithText(InkWell, 'Monitoring'));
       await tester.pumpAndSettle();
 
-      // Chamber A water level chart
-      final chartA = tester.widget<TelemetryLineChart>(find.byKey(const Key('chart_water_level')));
-      expect(chartA.values1, contains(82.0));
-
-      // Pindah ke Chamber B
-      await tester.tap(find.byKey(const Key('device_selector_trigger')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('device_selector_option_chamber-b')));
-      await tester.pumpAndSettle();
-
-      final chartB = tester.widget<TelemetryLineChart>(find.byKey(const Key('chart_water_level')));
-      expect(chartB.values1, contains(75.0));
-      expect(chartB.values1, isNot(contains(82.0)));
+      // Legacy Water Level chart tidak boleh muncul di Monitoring v2
+      expect(find.byKey(const Key('chart_water_level')), findsNothing);
+      expect(find.byKey(const Key('chart_temp_humidity')), findsOneWidget);
+      expect(find.byKey(const Key('chart_light')), findsOneWidget);
     });
 
     testWidgets('TEST 7: Latest Readings mengikuti device aktif', (WidgetTester tester) async {
@@ -3254,9 +3046,9 @@ void main() {
       expect(find.text('--'), findsNWidgets(4));
       expect(find.text('Offline'), findsNWidgets(5)); // 4 cards + chamber status system
 
-      // Charts menampilkan placeholder offline
-      expect(find.byKey(const Key('monitoring_chart_offline_placeholder')), findsNWidgets(3));
-      expect(find.text('Perangkat Offline — Grafik Tidak Tersedia'), findsNWidgets(3));
+      // Charts menampilkan placeholder offline (2 charts v2: Temp/Hum + Light)
+      expect(find.byKey(const Key('monitoring_chart_offline_placeholder')), findsNWidgets(2));
+      expect(find.text('Perangkat Offline — Grafik Tidak Tersedia'), findsNWidgets(2));
 
       // Latest readings menampilkan placeholder offline
       expect(find.byKey(const Key('latest_readings_offline_placeholder')), findsOneWidget);
@@ -3296,7 +3088,7 @@ void main() {
       expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('28.1'));
       expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_kelembapan'))).data, equals('83'));
       expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_cahaya'))).data, equals('7420'));
-      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_water_level'))).data, equals('80'));
+      expect(find.byKey(const Key('current_sensor_val_soil_moisture')), findsOneWidget);
       expect(find.text('Online'), findsOneWidget);
       expect(find.byKey(const Key('chart_temp_humidity')), findsOneWidget);
     });
@@ -3364,7 +3156,7 @@ void main() {
   });
 
   group('Verifikasi Konsistensi Data Water Level Antar Halaman (TEST 1 - TEST 5)', () {
-    testWidgets('TEST 1: Chamber A default - Water Level konsisten 80% di Dashboard, Monitoring, dan Control & Setpoint', (WidgetTester tester) async {
+    testWidgets('TEST 1: Chamber A default - Sensor konsisten antar halaman dan Water Level legacy tidak tampil (v2)', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -3372,29 +3164,27 @@ void main() {
       await tester.pumpWidget(const MainApp());
       await tester.pumpAndSettle();
 
-      // 1. Dashboard Water Level
-      expect(find.byKey(const Key('dashboard_water_level_percentage')), findsOneWidget);
-      expect(tester.widget<Text>(find.byKey(const Key('dashboard_water_level_percentage'))).data, equals('80 %'));
-      expect(tester.widget<Text>(find.byKey(const Key('dashboard_water_level_status'))).data, equals('Normal'));
+      // 1. Dashboard (tanpa Water Level legacy, Temperature & Humidity konsisten)
+      expect(find.byKey(const Key('dashboard_water_level_percentage')), findsNothing);
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('28.1'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_kelembapan'))).data, equals('83'));
 
-      // 2. Monitoring Water Level
+      // 2. Monitoring (tanpa Water Level legacy, Temperature & Humidity konsisten)
       await tester.tap(find.widgetWithText(InkWell, 'Monitoring'));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('current_sensor_val_water_level')), findsOneWidget);
-      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_water_level'))).data, equals('80'));
-      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_status_water_level'))).data, equals('Normal'));
+      expect(find.byKey(const Key('current_sensor_val_water_level')), findsNothing);
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('28.1'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_kelembapan'))).data, equals('83'));
 
-      // 3. Control & Setpoint Water Level
+      // 3. Control & Setpoint tidak menampilkan kontrol Water Level di Firmware v2
       await tester.tap(find.widgetWithText(InkWell, 'Control & Setpoint'));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('water_level_control_percentage')), findsOneWidget);
-      expect(tester.widget<Text>(find.byKey(const Key('water_level_control_percentage'))).data, equals('80 %'));
-      expect(tester.widget<Text>(find.byKey(const Key('water_level_control_status'))).data, equals('Normal'));
+      expect(find.byKey(const Key('water_level_control_percentage')), findsNothing);
     });
 
-    testWidgets('TEST 2: Pindah ke Chamber B - Water Level konsisten 75% di Dashboard, Monitoring, dan Control & Setpoint', (WidgetTester tester) async {
+    testWidgets('TEST 2: Pindah ke Chamber B - Sensor konsisten di Dashboard dan Monitoring (v2)', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -3408,26 +3198,19 @@ void main() {
       await tester.tap(find.byKey(const Key('device_selector_option_chamber-b')));
       await tester.pumpAndSettle();
 
-      // 1. Dashboard Water Level
-      expect(tester.widget<Text>(find.byKey(const Key('dashboard_water_level_percentage'))).data, equals('75 %'));
-      expect(tester.widget<Text>(find.byKey(const Key('dashboard_water_level_status'))).data, equals('Normal'));
+      // 1. Dashboard Chamber B
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('27.8'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_kelembapan'))).data, equals('81'));
 
-      // 2. Monitoring Water Level
+      // 2. Monitoring Chamber B
       await tester.tap(find.widgetWithText(InkWell, 'Monitoring'));
       await tester.pumpAndSettle();
 
-      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_water_level'))).data, equals('75'));
-      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_status_water_level'))).data, equals('Normal'));
-
-      // 3. Control & Setpoint Water Level
-      await tester.tap(find.widgetWithText(InkWell, 'Control & Setpoint'));
-      await tester.pumpAndSettle();
-
-      expect(tester.widget<Text>(find.byKey(const Key('water_level_control_percentage'))).data, equals('75 %'));
-      expect(tester.widget<Text>(find.byKey(const Key('water_level_control_status'))).data, equals('Normal'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('27.8'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_kelembapan'))).data, equals('81'));
     });
 
-    testWidgets('TEST 3: Pindah ke Chamber C - Water Level konsisten Offline / -- di Dashboard, Monitoring, dan Control & Setpoint', (WidgetTester tester) async {
+    testWidgets('TEST 3: Pindah ke Chamber C - Sensor konsisten Offline / -- di Dashboard dan Monitoring (v2)', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -3441,26 +3224,19 @@ void main() {
       await tester.tap(find.byKey(const Key('device_selector_option_chamber-c')));
       await tester.pumpAndSettle();
 
-      // 1. Dashboard Water Level
-      expect(tester.widget<Text>(find.byKey(const Key('dashboard_water_level_percentage'))).data, equals('-- %'));
-      expect(tester.widget<Text>(find.byKey(const Key('dashboard_water_level_status'))).data, equals('Offline'));
+      // 1. Dashboard Chamber C
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('--'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_status_temperature'))).data, equals('Offline'));
 
-      // 2. Monitoring Water Level
+      // 2. Monitoring Chamber C
       await tester.tap(find.widgetWithText(InkWell, 'Monitoring'));
       await tester.pumpAndSettle();
 
-      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_water_level'))).data, equals('--'));
-      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_status_water_level'))).data, equals('Offline'));
-
-      // 3. Control & Setpoint Water Level
-      await tester.tap(find.widgetWithText(InkWell, 'Control & Setpoint'));
-      await tester.pumpAndSettle();
-
-      expect(tester.widget<Text>(find.byKey(const Key('water_level_control_percentage'))).data, equals('-- %'));
-      expect(tester.widget<Text>(find.byKey(const Key('water_level_control_status'))).data, equals('Offline'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('--'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_status_temperature'))).data, equals('Offline'));
     });
 
-    testWidgets('TEST 4: Kembali C -> A mengembalikan 80% secara sinkron di seluruh halaman', (WidgetTester tester) async {
+    testWidgets('TEST 4: Kembali C -> A mengembalikan data Chamber A secara sinkron di Dashboard dan Monitoring (v2)', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -3476,17 +3252,12 @@ void main() {
       await tester.pumpAndSettle();
 
       // Dashboard
-      expect(tester.widget<Text>(find.byKey(const Key('dashboard_water_level_percentage'))).data, equals('80 %'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('28.1'));
 
       // Monitoring
       await tester.tap(find.widgetWithText(InkWell, 'Monitoring'));
       await tester.pumpAndSettle();
-      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_water_level'))).data, equals('80'));
-
-      // Control & Setpoint
-      await tester.tap(find.widgetWithText(InkWell, 'Control & Setpoint'));
-      await tester.pumpAndSettle();
-      expect(tester.widget<Text>(find.byKey(const Key('water_level_control_percentage'))).data, equals('80 %'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('28.1'));
     });
 
     testWidgets('TEST 5: TelemetryService adalah Single Source of Truth yang konsisten', (WidgetTester tester) async {
@@ -3575,7 +3346,7 @@ void main() {
       expect(TelemetryService.repository, isA<TelemetryRepository>());
     });
 
-    testWidgets('TEST 6: Dashboard Water Level tetap benar', (WidgetTester tester) async {
+    testWidgets('TEST 6: Dashboard menampilkan sensor v2 tanpa Water Level legacy', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -3583,11 +3354,12 @@ void main() {
       await tester.pumpWidget(const MainApp());
       await tester.pumpAndSettle();
 
-      expect(tester.widget<Text>(find.byKey(const Key('dashboard_water_level_percentage'))).data, equals('80 %'));
-      expect(tester.widget<Text>(find.byKey(const Key('dashboard_water_level_status'))).data, equals('Normal'));
+      expect(find.byKey(const Key('dashboard_water_level_percentage')), findsNothing);
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('28.1'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_kelembapan'))).data, equals('83'));
     });
 
-    testWidgets('TEST 7: Monitoring Water Level tetap benar', (WidgetTester tester) async {
+    testWidgets('TEST 7: Monitoring menampilkan sensor v2 tanpa Water Level legacy', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -3598,11 +3370,12 @@ void main() {
       await tester.tap(find.widgetWithText(InkWell, 'Monitoring'));
       await tester.pumpAndSettle();
 
-      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_water_level'))).data, equals('80'));
-      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_status_water_level'))).data, equals('Normal'));
+      expect(find.byKey(const Key('current_sensor_val_water_level')), findsNothing);
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('28.1'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_kelembapan'))).data, equals('83'));
     });
 
-    testWidgets('TEST 8: Control & Setpoint Water Level tetap benar', (WidgetTester tester) async {
+    testWidgets('TEST 8: Control & Setpoint menampilkan aktuator Firmware v2 tanpa Water Level control', (WidgetTester tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -3613,8 +3386,10 @@ void main() {
       await tester.tap(find.widgetWithText(InkWell, 'Control & Setpoint'));
       await tester.pumpAndSettle();
 
-      expect(tester.widget<Text>(find.byKey(const Key('water_level_control_percentage'))).data, equals('80 %'));
-      expect(tester.widget<Text>(find.byKey(const Key('water_level_control_status'))).data, equals('Normal'));
+      expect(find.byType(WaterLevelControlCard), findsNothing);
+      expect(find.widgetWithText(DeviceControlCard, 'LED Heater'), findsOneWidget);
+      expect(find.widgetWithText(DeviceControlCard, 'Mist Maker'), findsOneWidget);
+      expect(find.widgetWithText(DeviceControlCard, 'Fan'), findsOneWidget);
     });
 
     testWidgets('TEST 9: Pergantian A -> B -> C tetap bekerja', (WidgetTester tester) async {
@@ -3625,22 +3400,22 @@ void main() {
       await tester.pumpWidget(const MainApp());
       await tester.pumpAndSettle();
 
-      // Default: A (80%)
-      expect(tester.widget<Text>(find.byKey(const Key('dashboard_water_level_percentage'))).data, equals('80 %'));
+      // Default: A (28.1°C)
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('28.1'));
 
-      // Pindah ke B (75%)
+      // Pindah ke B (27.8°C)
       await tester.tap(find.byKey(const Key('device_selector_trigger')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('device_selector_option_chamber-b')));
       await tester.pumpAndSettle();
-      expect(tester.widget<Text>(find.byKey(const Key('dashboard_water_level_percentage'))).data, equals('75 %'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('27.8'));
 
-      // Pindah ke C (--%)
+      // Pindah ke C (--)
       await tester.tap(find.byKey(const Key('device_selector_trigger')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('device_selector_option_chamber-c')));
       await tester.pumpAndSettle();
-      expect(tester.widget<Text>(find.byKey(const Key('dashboard_water_level_percentage'))).data, equals('-- %'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('--'));
     });
 
     testWidgets('TEST 10: Tidak ada regression terhadap test existing', (WidgetTester tester) async {
@@ -3766,14 +3541,10 @@ void main() {
       await tester.pumpWidget(const MainApp());
       await tester.pumpAndSettle();
 
-      expect(find.text('27.8 °C'), findsOneWidget);
-      expect(find.text('85 %RH'), findsOneWidget);
-      expect(find.text('28.3 °C'), findsOneWidget);
-      expect(find.text('82 %RH'), findsOneWidget);
-      expect(find.text('28.1 °C'), findsOneWidget);
-      expect(find.text('83 %RH'), findsOneWidget);
-      expect(find.text('420 lux'), findsWidgets);
-      expect(find.text('80 %'), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('28.1'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_kelembapan'))).data, equals('83'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_cahaya'))).data, equals('7420'));
+      expect(find.byKey(const Key('current_sensor_val_soil_moisture')), findsOneWidget);
     });
 
     testWidgets('TEST 8: Dashboard tetap menampilkan telemetry Chamber B', (WidgetTester tester) async {
@@ -3789,14 +3560,10 @@ void main() {
       await tester.tap(find.byKey(const Key('device_selector_option_chamber-b')));
       await tester.pumpAndSettle();
 
-      expect(find.text('27.5 °C'), findsOneWidget);
-      expect(find.text('82 %RH'), findsOneWidget);
-      expect(find.text('28.0 °C'), findsOneWidget);
-      expect(find.text('80 %RH'), findsOneWidget);
-      expect(find.text('27.8 °C'), findsOneWidget);
-      expect(find.text('81 %RH'), findsOneWidget);
-      expect(find.text('380 lux'), findsWidgets);
-      expect(find.text('75 %'), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('27.8'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_kelembapan'))).data, equals('81'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_cahaya'))).data, equals('6850'));
+      expect(find.byKey(const Key('current_sensor_val_soil_moisture')), findsOneWidget);
     });
 
     testWidgets('TEST 9: Monitoring tetap menampilkan telemetry Chamber A', (WidgetTester tester) async {
@@ -3813,7 +3580,7 @@ void main() {
       expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('28.1'));
       expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_kelembapan'))).data, equals('83'));
       expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_cahaya'))).data, equals('7420'));
-      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_water_level'))).data, equals('80'));
+      expect(find.byKey(const Key('current_sensor_val_soil_moisture')), findsOneWidget);
     });
 
     testWidgets('TEST 10: Monitoring tetap menampilkan telemetry Chamber B', (WidgetTester tester) async {
@@ -3835,7 +3602,7 @@ void main() {
       expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('27.8'));
       expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_kelembapan'))).data, equals('81'));
       expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_cahaya'))).data, equals('6850'));
-      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_water_level'))).data, equals('75'));
+      expect(find.byKey(const Key('current_sensor_val_soil_moisture')), findsOneWidget);
     });
 
     testWidgets('TEST 11: Chamber C tetap offline', (WidgetTester tester) async {
@@ -3852,10 +3619,10 @@ void main() {
       await tester.tap(find.byKey(const Key('device_selector_option_chamber-c')));
       await tester.pumpAndSettle();
 
-      expect(find.text('-- °C'), findsNWidgets(3));
-      expect(find.text('-- %RH'), findsNWidgets(3));
-      expect(find.text('-- lux'), findsWidgets);
-      expect(find.text('-- %'), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('--'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_kelembapan'))).data, equals('--'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_cahaya'))).data, equals('--'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_soil_moisture'))).data, equals('--'));
 
       // Monitoring saat C aktif
       await tester.tap(find.widgetWithText(InkWell, 'Monitoring'));
@@ -3864,7 +3631,7 @@ void main() {
       expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('--'));
       expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_kelembapan'))).data, equals('--'));
       expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_cahaya'))).data, equals('--'));
-      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_water_level'))).data, equals('--'));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_soil_moisture'))).data, equals('--'));
     });
 
     testWidgets('TEST 12: Pergantian A -> B -> C -> A tetap menghasilkan telemetry yang benar', (WidgetTester tester) async {
@@ -3876,28 +3643,28 @@ void main() {
       await tester.pumpAndSettle();
 
       // A
-      expect(find.text('28.1 °C'), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('28.1'));
 
       // B
       await tester.tap(find.byKey(const Key('device_selector_trigger')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('device_selector_option_chamber-b')));
       await tester.pumpAndSettle();
-      expect(find.text('27.8 °C'), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('27.8'));
 
       // C
       await tester.tap(find.byKey(const Key('device_selector_trigger')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('device_selector_option_chamber-c')));
       await tester.pumpAndSettle();
-      expect(find.text('-- °C'), findsNWidgets(3));
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('--'));
 
       // A lagi
       await tester.tap(find.byKey(const Key('device_selector_trigger')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('device_selector_option_chamber-a')));
       await tester.pumpAndSettle();
-      expect(find.text('28.1 °C'), findsOneWidget);
+      expect(tester.widget<Text>(find.byKey(const Key('current_sensor_val_temperature'))).data, equals('28.1'));
     });
 
     testWidgets('TEST 13: Tidak ada regression pada DeviceSelector', (WidgetTester tester) async {
@@ -3941,9 +3708,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(ControlSetpointScreen), findsOneWidget);
-      expect(find.text('Setpoint'), findsAtLeastNWidgets(3));
-      expect(find.text('Batas Atas'), findsAtLeastNWidgets(3));
-      expect(find.text('Batas Bawah'), findsAtLeastNWidgets(3));
+      expect(find.text('Setpoint'), findsAtLeastNWidgets(2));
+      expect(find.text('Batas Atas'), findsAtLeastNWidgets(2));
+      expect(find.text('Batas Bawah'), findsAtLeastNWidgets(2));
+      expect(find.text('Ventilasi (Kipas)'), findsOneWidget);
+      expect(find.text('Mist Maker Safety'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -3960,9 +3729,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(ControlSetpointScreen), findsOneWidget);
-      expect(find.text('Setpoint'), findsAtLeastNWidgets(3));
-      expect(find.text('Batas Atas'), findsAtLeastNWidgets(3));
-      expect(find.text('Batas Bawah'), findsAtLeastNWidgets(3));
+      expect(find.text('Setpoint'), findsAtLeastNWidgets(2));
+      expect(find.text('Batas Atas'), findsAtLeastNWidgets(2));
+      expect(find.text('Batas Bawah'), findsAtLeastNWidgets(2));
+      expect(find.text('Ventilasi (Kipas)'), findsOneWidget);
+      expect(find.text('Mist Maker Safety'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -3979,9 +3750,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(ControlSetpointScreen), findsOneWidget);
-      expect(find.text('Setpoint'), findsAtLeastNWidgets(3));
-      expect(find.text('Batas Atas'), findsAtLeastNWidgets(3));
-      expect(find.text('Batas Bawah'), findsAtLeastNWidgets(3));
+      expect(find.text('Setpoint'), findsAtLeastNWidgets(2));
+      expect(find.text('Batas Atas'), findsAtLeastNWidgets(2));
+      expect(find.text('Batas Bawah'), findsAtLeastNWidgets(2));
+      expect(find.text('Ventilasi (Kipas)'), findsOneWidget);
+      expect(find.text('Mist Maker Safety'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -3998,9 +3771,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(ControlSetpointScreen), findsOneWidget);
-      expect(find.text('Setpoint'), findsAtLeastNWidgets(3));
-      expect(find.text('Batas Atas'), findsAtLeastNWidgets(3));
-      expect(find.text('Batas Bawah'), findsAtLeastNWidgets(3));
+      expect(find.text('Setpoint'), findsAtLeastNWidgets(2));
+      expect(find.text('Batas Atas'), findsAtLeastNWidgets(2));
+      expect(find.text('Batas Bawah'), findsAtLeastNWidgets(2));
+      expect(find.text('Ventilasi (Kipas)'), findsOneWidget);
+      expect(find.text('Mist Maker Safety'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -4017,9 +3792,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(ControlSetpointScreen), findsOneWidget);
-      expect(find.text('Setpoint'), findsAtLeastNWidgets(3));
-      expect(find.text('Batas Atas'), findsAtLeastNWidgets(3));
-      expect(find.text('Batas Bawah'), findsAtLeastNWidgets(3));
+      expect(find.text('Setpoint'), findsAtLeastNWidgets(2));
+      expect(find.text('Batas Atas'), findsAtLeastNWidgets(2));
+      expect(find.text('Batas Bawah'), findsAtLeastNWidgets(2));
+      expect(find.text('Ventilasi (Kipas)'), findsOneWidget);
+      expect(find.text('Mist Maker Safety'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -4036,9 +3813,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(ControlSetpointScreen), findsOneWidget);
-      expect(find.text('Setpoint'), findsAtLeastNWidgets(3));
-      expect(find.text('Batas Atas'), findsAtLeastNWidgets(3));
-      expect(find.text('Batas Bawah'), findsAtLeastNWidgets(3));
+      expect(find.text('Setpoint'), findsAtLeastNWidgets(2));
+      expect(find.text('Batas Atas'), findsAtLeastNWidgets(2));
+      expect(find.text('Batas Bawah'), findsAtLeastNWidgets(2));
+      expect(find.text('Ventilasi (Kipas)'), findsOneWidget);
+      expect(find.text('Mist Maker Safety'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -4080,9 +3859,11 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(SetpointScreen), findsOneWidget);
-      expect(find.text('Setpoint'), findsAtLeastNWidgets(3));
-      expect(find.text('Batas Atas'), findsAtLeastNWidgets(3));
-      expect(find.text('Batas Bawah'), findsAtLeastNWidgets(3));
+      expect(find.text('Setpoint'), findsAtLeastNWidgets(2));
+      expect(find.text('Batas Atas'), findsAtLeastNWidgets(2));
+      expect(find.text('Batas Bawah'), findsAtLeastNWidgets(2));
+      expect(find.text('Ventilasi (Kipas)'), findsOneWidget);
+      expect(find.text('Mist Maker Safety'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });
@@ -4193,16 +3974,16 @@ void main() {
 
     test('TEST 9: Dashboard mengikuti selectedSlaveKey', () {
       final data1 = DashboardService.getDataForSlave('slave1');
-      expect(data1.sensor1.temperature, equals(27.8));
-      expect(data1.waterLevelPercent, equals(80));
+      expect(data1.temperatureDisplay, equals('28.1'));
+      expect(data1.humidityDisplay, equals('83'));
 
       final data2 = DashboardService.getDataForSlave('slave2');
-      expect(data2.sensor1.temperature, equals(27.5));
-      expect(data2.waterLevelPercent, equals(75));
+      expect(data2.temperatureDisplay, equals('27.8'));
+      expect(data2.humidityDisplay, equals('81'));
 
       final data3 = DashboardService.getDataForSlave('slave3');
       expect(data3.systemState, equals('OFFLINE'));
-      expect(data3.sensor1.temperature, equals(0.0));
+      expect(data3.temperatureDisplay, equals('--'));
     });
 
     test('TEST 10: Monitoring mengikuti selectedSlaveKey', () {

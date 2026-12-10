@@ -4,474 +4,666 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <cmath>
 #include <cstring>
 #include "chamber_config.h"
 
 // =====================================================
-// ENUMERASI STATUS KEPUTUSAN AUTO EVALUATOR
+// ENUMERASI STATUS CONTROLLER (TELEMETRY V2)
 // =====================================================
-enum AutoDecisionStatus : uint8_t {
-  AUTO_STATUS_APPLY_CHANGES            = 0, // Ada perubahan target aktuator yang perlu diterapkan
-  AUTO_STATUS_NO_OP                    = 1, // Target hasil kalkulasi identik dengan perintah aktif saat ini
-  AUTO_STATUS_HOLD                     = 2, // Nilai sensor berada dalam pita deadband histeresis; status dipertahankan
-  AUTO_STATUS_BYPASS_MANUAL            = 3, // Chamber dalam mode MANUAL; evaluasi AUTO dilewati
-  AUTO_STATUS_FAILSAFE_STALE           = 4, // Data sensor kedaluwarsa (> 30s); aktuator masuk status aman
-  AUTO_STATUS_FAILSAFE_INVALID_DATA    = 5, // Data sensor korup, null, non-finite, atau di luar batas fisik
-  AUTO_STATUS_FAILSAFE_UNCONFIRMED_CFG = 6, // Setpoint belum dikonfirmasi atau konfigurasi rusak
-  AUTO_STATUS_FAILSAFE_LOW_WATER       = 7, // Level air reservoir rendah (< 20%); Mist Maker dipaksa OFF
-  AUTO_STATUS_FAILSAFE_MQTT_OFFLINE    = 8  // MQTT terputus dan kontrol otonom offline dinonaktifkan
+enum ControllerState : uint8_t {
+  CTRL_STATE_NORMAL          = 0,
+  CTRL_STATE_HEATING         = 1,
+  CTRL_STATE_COOLING         = 2,
+  CTRL_STATE_HUMIDIFYING     = 3,
+  CTRL_STATE_COOLDOWN        = 4,
+  CTRL_STATE_MANUAL          = 5,
+  CTRL_STATE_SAFETY_OVERRIDE = 6,
+  CTRL_STATE_FAILSAFE        = 7,
+  CTRL_STATE_DEHUMIDIFYING   = 8
 };
 
+inline const char* getControllerStateName(ControllerState st) {
+  switch (st) {
+    case CTRL_STATE_NORMAL:          return "NORMAL";
+    case CTRL_STATE_HEATING:         return "HEATING";
+    case CTRL_STATE_COOLING:         return "COOLING";
+    case CTRL_STATE_HUMIDIFYING:     return "HUMIDIFYING";
+    case CTRL_STATE_COOLDOWN:        return "COOLDOWN";
+    case CTRL_STATE_MANUAL:          return "MANUAL";
+    case CTRL_STATE_SAFETY_OVERRIDE: return "SAFETY_OVERRIDE";
+    case CTRL_STATE_FAILSAFE:        return "FAILSAFE";
+    case CTRL_STATE_DEHUMIDIFYING:   return "DEHUMIDIFYING";
+    default:                         return "FAILSAFE";
+  }
+}
+
 // =====================================================
-// STRUKTUR DATA INPUT SENSOR
+// STRUKTUR INPUT SENSOR UNTUK CONTROLLER
 // =====================================================
 struct AutoSensorSnapshot {
-  float tempAvg;        // Suhu rata-rata (°C)
-  float humidityAvg;    // Kelembapan rata-rata (% RH)
-  int   waterLevel;     // Level air reservoir (0 - 100%)
-  uint32_t timestampMs; // Waktu pembacaan sensor (ms)
-  bool  isValid;        // Status keabsahan pembacaan hardware sensor
+  float temperature;     // AHT20 Suhu (°C)
+  bool  tempValid;       // Validitas pembacaan suhu AHT20
+
+  float humidity;        // AHT20 Kelembapan (% RH)
+  bool  humidityValid;   // Validitas pembacaan kelembapan AHT20
+
+  float lightLux;        // BH1750 Illuminance (lux) — monitoring only
+  bool  lightValid;      // Validitas pembacaan BH1750
+
+  int   soilMoistureRaw; // Soil Moisture V1.2 ADC raw (0-4095) — monitoring only
+  bool  soilValid;       // Validitas pembacaan ADC soil moisture
+
+  uint32_t timestampMs;  // Timestamp millis() pembacaan terakhir
 };
 
 // =====================================================
-// STRUKTUR DATA TARGET AKTUATOR RAM
+// STRUKTUR TARGET AKTUATOR PROTOTYPE AKTUAL (3 OUTPUT)
 // =====================================================
 struct AutoActuatorTargets {
-  bool mistMaker;
-  bool blower;
-  uint8_t intakeFan;   // 0 - 100 %
-  uint8_t exhaustFan;  // 0 - 100 %
-  bool lampu1;
-  bool lampu2;
-  bool lampu3;
-  bool lampu4;
-  bool lampu5;
+  bool    ledHeater;  // Relay CH2 (GPIO 27) — Supplemental Heater
+  bool    mistMaker;  // Relay CH1 (GPIO 26) — Ultrasonic Mist Maker
+  uint8_t fanSpeed;   // Shared MOSFET PWM (GPIO 18) — Intake & Exhaust Fan (0-100%)
 };
 
 // =====================================================
-// STRUKTUR DATA STATE & HISTESIS EVALUATOR
+// STATE INTERNAL CONTROLLER (HYSTERESIS & TIMERS)
 // =====================================================
 struct AutoEvaluatorState {
-  bool lastMistDecision;
-  bool lastBlowerDecision;
-  uint8_t lastIntakeFan;
-  uint8_t lastExhaustFan;
-  uint32_t mistTurnedOffAt; // Timestamp saat mist maker terakhir dimatikan (ms)
-  uint32_t mistTurnedOnAt;  // Timestamp saat mist maker terakhir dinyalakan (ms)
-  uint8_t previousOperatingMode; // Mode operasi pada iterasi sebelumnya
-  bool isInitialized;
+  bool     lastLedHeater;
+  bool     lastMistMaker;
+  bool     coolingEngaged;       // Gabungan: tempCoolingEngaged || humVentEngaged
+  bool     tempCoolingEngaged;   // Pendinginan termal aktif (T >= tempUpper)
+  bool     humVentEngaged;       // Purge ventilasi kelembapan tinggi aktif (RH > humidityUpper + H_rh)
+  uint8_t  lastFanSpeed;
+
+  bool     mistOnTimerActive;
+  uint32_t mistTurnedOnAt;      // millis() saat Mist Maker mulai ON
+
+  bool     mistCooldownActive;
+  uint32_t mistTurnedOffAt;     // millis() saat Mist Maker terakhir OFF
+
+  uint8_t  previousOperatingMode;
+  bool     isInitialized;
 };
 
 // =====================================================
-// STRUKTUR KONFIGURASI ATURAN DETERMINISTIK
+// KONFIGURASI SAFETY & HYSTERESIS DETERMINISTIK
 // =====================================================
 struct AutoEvaluatorConfig {
-  float hysteresisTemp;          // Toleransi histeresis suhu (°C, default 0.5)
-  float hysteresisHumidity;      // Toleransi histeresis kelembapan (% RH, default 2.0)
-  int dryRunWaterLevelThreshold; // Ambang batas minimum level air (%, default 20)
-  uint32_t staleTelemetryTimeoutMs; // Waktu kadaluarsa telemetri (ms, default 30000 = 30 detik)
-  uint8_t overheatFanSpeed;      // Kecepatan kipas kondisi overheat (%, default 100)
-  uint8_t undercoolFanSpeed;     // Kecepatan kipas kondisi undercool / failsafe (%, default 20)
-  float validTempMin;            // Batas minimal fisik suhu (°C, default 0.0)
-  float validTempMax;            // Batas maksimal fisik suhu (°C, default 60.0)
-  float validHumidityMin;        // Batas minimal fisik kelembapan (% RH, default 0.0)
-  float validHumidityMax;        // Batas maksimal fisik kelembapan (% RH, default 100.0)
-  bool allowControlWhenMqttDisconnected; // Tetap kontrol lokal jika MQTT putus (default true)
+  float    hysteresisTempC;          // Histeresis pelepasan cooling suhu (°C, default 0.5)
+  float    hysteresisHumidityPct;    // Histeresis ventilasi kelembapan tinggi (% RH, default 2.0)
+  float    overtempMarginC;          // Margin di atas tempUpper untuk safety overtemp (°C, default 2.0)
+  float    absoluteMaxTempC;         // Batas keras absolut overtemperature (°C, default 40.0)
+  uint8_t  safetyCoolingFanSpeed;    // Kecepatan fan saat safety overtemp (%, default 100)
+  uint8_t  failsafeVentilationSpeed; // Kecepatan fan aman saat sensor gagal (%, default 30)
+  uint32_t staleTelemetryTimeoutMs;  // Batas kedaluwarsa sensor (ms, default 30000 = 30 detik)
+  float    validTempMin;             // Batas fisik minimum suhu (°C, default 0.0)
+  float    validTempMax;             // Batas fisik maksimum suhu (°C, default 60.0)
+  float    validHumidityMin;         // Batas fisik minimum RH (%, default 0.0)
+  float    validHumidityMax;         // Batas fisik maksimum RH (%, default 100.0)
 };
 
 // =====================================================
-// STRUKTUR HASIL KEPUTUSAN EVALUATOR
+// HASIL KEPUTUSAN CONTROLLER + SAFETY
 // =====================================================
 struct AutoDecisionResult {
   AutoActuatorTargets targets;
-  AutoDecisionStatus status;
-  bool hasChanges;
-  char reason[128];
+  ControllerState     controllerState;
+  bool                safetyOverride;
+  bool                hasChanges;
+  bool                manualMistTargetReset; // DEF-04: true saat Mist Maker mencapai max ON di MANUAL -> caller wajib reset manualTargets.mistMaker = false
+  char                reason[160];
 };
 
 // =====================================================
-// NILAI DEFAULT KONFIGURASI DAN STATE
+// NILAI DEFAULT
 // =====================================================
 inline AutoEvaluatorConfig getDefaultAutoEvaluatorConfig() {
   AutoEvaluatorConfig cfg;
-  cfg.hysteresisTemp = 0.5f;
-  cfg.hysteresisHumidity = 2.0f;
-  cfg.dryRunWaterLevelThreshold = 20;
-  cfg.staleTelemetryTimeoutMs = 30000U;
-  cfg.overheatFanSpeed = 100;
-  cfg.undercoolFanSpeed = 20;
-  cfg.validTempMin = 0.0f;
-  cfg.validTempMax = 60.0f;
-  cfg.validHumidityMin = 0.0f;
-  cfg.validHumidityMax = 100.0f;
-  cfg.allowControlWhenMqttDisconnected = true;
+  cfg.hysteresisTempC          = 0.5f;
+  cfg.hysteresisHumidityPct    = 2.0f;
+  cfg.overtempMarginC          = 2.0f;
+  cfg.absoluteMaxTempC         = 40.0f;
+  cfg.safetyCoolingFanSpeed    = 100;
+  cfg.failsafeVentilationSpeed = 30;
+  cfg.staleTelemetryTimeoutMs  = 30000U;
+  cfg.validTempMin             = 0.0f;
+  cfg.validTempMax             = 60.0f;
+  cfg.validHumidityMin         = 0.0f;
+  cfg.validHumidityMax         = 100.0f;
   return cfg;
 }
 
 inline AutoEvaluatorState getDefaultAutoEvaluatorState() {
   AutoEvaluatorState st;
-  st.lastMistDecision = false;
-  st.lastBlowerDecision = false;
-  st.lastIntakeFan = 0;
-  st.lastExhaustFan = 0;
-  st.mistTurnedOffAt = 0;
-  st.mistTurnedOnAt = 0;
-  st.previousOperatingMode = MODE_MANUAL;
+  memset(&st, 0, sizeof(st));
+  st.previousOperatingMode = MODE_AUTO;
   st.isInitialized = false;
   return st;
 }
 
-// =====================================================
-// HELPER PERBANDINGAN DAN SAFE STATE
-// =====================================================
+inline AutoActuatorTargets getDefaultSafeActuatorTargets() {
+  AutoActuatorTargets t;
+  t.ledHeater = false;
+  t.mistMaker = false;
+  t.fanSpeed  = 0;
+  return t;
+}
+
+inline uint8_t resolveRelayGpioLevel(bool logicalOn, bool activeLow) {
+  return activeLow ? (logicalOn ? 0 : 1) : (logicalOn ? 1 : 0);
+}
+
+inline uint8_t resolveSafeRelayOffLevel(bool activeLow) {
+  return resolveRelayGpioLevel(false, activeLow); // Active-LOW: HIGH (1) = OFF
+}
+
+inline uint8_t resolveSafeFanOffLevel() {
+  return 0; // MOSFET Active-HIGH: LOW (0) = 0% OFF
+}
+
+inline uint8_t computeFanPwmDuty(uint8_t speedPercent) {
+  if (speedPercent == 0) return 0;
+  if (speedPercent >= 100) return 255;
+  return (uint8_t)(((uint32_t)speedPercent * 255U + 50U) / 100U);
+}
+
+inline uint8_t getEffectiveActuatorMode(
+    const ChamberConfig& config,
+    ManualActuatorTarget target) {
+  bool anyIndividualManual = (config.mistMakerMode == MODE_MANUAL) ||
+                             (config.ledHeaterMode == MODE_MANUAL) ||
+                             (config.fanMode == MODE_MANUAL);
+  if (!anyIndividualManual && config.operatingMode == MODE_MANUAL) {
+    return MODE_MANUAL;
+  }
+  switch (target) {
+    case ACTUATOR_MIST_MAKER: return config.mistMakerMode;
+    case ACTUATOR_LED_HEATER: return config.ledHeaterMode;
+    case ACTUATOR_FAN:        return config.fanMode;
+    default:                  return config.operatingMode;
+  }
+}
+
+inline void resetActuatorForModeTransition(
+    ManualActuatorTarget target,
+    uint8_t newMode,
+    AutoActuatorTargets& manualTargets,
+    AutoEvaluatorState& evalState) {
+  if (target == ACTUATOR_FAN) {
+    manualTargets.fanSpeed = 0; // Eksplisit: Fan AUTO -> MANUAL selalu mulai 0%
+    if (newMode == MODE_AUTO) {
+      evalState.tempCoolingEngaged = false;
+      evalState.humVentEngaged     = false;
+      evalState.coolingEngaged     = false;
+    }
+  } else if (target == ACTUATOR_MIST_MAKER) {
+    manualTargets.mistMaker = false;
+    if (newMode == MODE_AUTO) {
+      evalState.lastMistMaker = false;
+    }
+  } else if (target == ACTUATOR_LED_HEATER) {
+    manualTargets.ledHeater = false;
+    if (newMode == MODE_AUTO) {
+      evalState.lastLedHeater = false;
+    }
+  }
+}
+
+inline AutoActuatorTargets resolveAppliedActuators(
+    const AutoActuatorTargets& requested,
+    bool physicalOutputsEnabled) {
+  if (!physicalOutputsEnabled) {
+    return getDefaultSafeActuatorTargets();
+  }
+  return requested;
+}
+
+inline void resetStateForModeTransition(
+    uint8_t newMode,
+    AutoActuatorTargets& manualTargets,
+    AutoEvaluatorState& evalState) {
+  // Baik AUTO->MANUAL maupun MANUAL->AUTO tidak boleh mewarisi output ON lama
+  manualTargets = getDefaultSafeActuatorTargets();
+  if (newMode == MODE_AUTO) {
+    // Reset latch kontrol AUTO agar tidak membawa state lama; timer safety Mist Maker tetap dipertahankan!
+    evalState.tempCoolingEngaged = false;
+    evalState.humVentEngaged     = false;
+    evalState.coolingEngaged     = false;
+    evalState.lastLedHeater      = false;
+    evalState.lastMistMaker      = false;
+  }
+}
+
 inline bool haveActuatorTargetsChanged(const AutoActuatorTargets& a, const AutoActuatorTargets& b) {
-  return (a.mistMaker != b.mistMaker) ||
-         (a.blower != b.blower) ||
-         (a.intakeFan != b.intakeFan) ||
-         (a.exhaustFan != b.exhaustFan) ||
-         (a.lampu1 != b.lampu1) ||
-         (a.lampu2 != b.lampu2) ||
-         (a.lampu3 != b.lampu3) ||
-         (a.lampu4 != b.lampu4) ||
-         (a.lampu5 != b.lampu5);
-}
-
-inline AutoActuatorTargets getSafeActuatorTargets(
-    const AutoActuatorTargets& current,
-    const AutoEvaluatorConfig& cfg
-) {
-  AutoActuatorTargets safe = current;
-  safe.mistMaker = false;
-  safe.blower = false;
-  safe.intakeFan = cfg.undercoolFanSpeed;  // Kipas pada kecepatan sirkulasi minimum aman (20%)
-  safe.exhaustFan = cfg.undercoolFanSpeed; // Kipas pada kecepatan sirkulasi minimum aman (20%)
-  // Lampu 1-5 selalu dipertahankan sesuai status manual pengguna
-  return safe;
+  return (a.ledHeater != b.ledHeater) ||
+         (a.mistMaker != b.mistMaker) ||
+         (a.fanSpeed  != b.fanSpeed);
 }
 
 // =====================================================
-// INTI EVALUATOR KONTROL AUTO (DETERMINISTIK MURNI)
+// HELPER VALIDASI SENSOR LOKAL
 // =====================================================
-/**
- * Mengevaluasi parameter lingkungan mikro terhadap setpoint chamber.
- * Fungsi ini murni beroperasi pada memori RAM, bebas side-effect hardware.
- */
-inline AutoDecisionResult evaluateAutoControl(
+inline bool isTemperatureHealthy(
+    const AutoSensorSnapshot& sensor,
+    uint32_t currentMillis,
+    const AutoEvaluatorConfig& evalCfg) {
+  if (!sensor.tempValid) return false;
+  if (std::isnan(sensor.temperature) || std::isinf(sensor.temperature)) return false;
+  if (sensor.temperature < evalCfg.validTempMin || sensor.temperature > evalCfg.validTempMax) return false;
+  if ((currentMillis - sensor.timestampMs) > evalCfg.staleTelemetryTimeoutMs) return false;
+  return true;
+}
+
+inline bool isHumidityHealthy(
+    const AutoSensorSnapshot& sensor,
+    uint32_t currentMillis,
+    const AutoEvaluatorConfig& evalCfg) {
+  if (!sensor.humidityValid) return false;
+  if (std::isnan(sensor.humidity) || std::isinf(sensor.humidity)) return false;
+  if (sensor.humidity < evalCfg.validHumidityMin || sensor.humidity > evalCfg.validHumidityMax) return false;
+  if ((currentMillis - sensor.timestampMs) > evalCfg.staleTelemetryTimeoutMs) return false;
+  return true;
+}
+
+inline bool isOvertemperature(
+    const ChamberConfig& config,
+    const AutoSensorSnapshot& sensor,
+    uint32_t currentMillis,
+    const AutoEvaluatorConfig& evalCfg) {
+  if (!isTemperatureHealthy(sensor, currentMillis, evalCfg)) return false;
+  float dynamicOvertemp = config.tempUpper + evalCfg.overtempMarginC;
+  return (sensor.temperature >= dynamicOvertemp) || (sensor.temperature >= evalCfg.absoluteMaxTempC);
+}
+
+inline bool isMistCooldownActive(
+    const ChamberConfig& config,
+    AutoEvaluatorState& state,
+    uint32_t currentMillis) {
+  if (!state.mistCooldownActive) return false;
+  uint32_t cooldownMs = (uint32_t)config.mistCooldownSec * 1000U;
+  if (cooldownMs == 0 || (currentMillis - state.mistTurnedOffAt) >= cooldownMs) {
+    state.mistCooldownActive = false;
+    return false;
+  }
+  return true;
+}
+
+inline uint16_t getMistCooldownRemainingSec(
+    const ChamberConfig& config,
+    const AutoEvaluatorState& state,
+    uint32_t currentMillis) {
+  if (!state.mistCooldownActive || config.mistCooldownSec == 0) return 0;
+  uint32_t cooldownMs = (uint32_t)config.mistCooldownSec * 1000U;
+  uint32_t elapsedMs  = currentMillis - state.mistTurnedOffAt;
+  if (elapsedMs >= cooldownMs) return 0;
+  uint32_t remainingMs = cooldownMs - elapsedMs;
+  return (uint16_t)((remainingMs + 999U) / 1000U);
+}
+
+inline uint16_t getMistOnElapsedSec(
+    const AutoEvaluatorState& state,
+    uint32_t currentMillis) {
+  if (!state.lastMistMaker || !state.mistOnTimerActive) return 0;
+  uint32_t elapsedMs = currentMillis - state.mistTurnedOnAt;
+  return (uint16_t)(elapsedMs / 1000U);
+}
+
+// =====================================================
+// INTI CONTROLLER AUTO/MANUAL + SAFETY OVERRIDE LOKAL
+// Berjalan 100% lokal di ESP32 tanpa ketergantungan MQTT/Backend/Flutter.
+// Safety override selalu memiliki prioritas lebih tinggi dari AUTO maupun MANUAL.
+// =====================================================
+inline AutoDecisionResult evaluateChamberControl(
     const ChamberConfig& config,
     const AutoSensorSnapshot& sensor,
     const AutoActuatorTargets& currentActuators,
+    const AutoActuatorTargets& manualTargets,
     AutoEvaluatorState& state,
     uint32_t currentMillis,
-    bool isMqttConnected = true,
     const AutoEvaluatorConfig& evalCfg = getDefaultAutoEvaluatorConfig()
 ) {
   AutoDecisionResult res;
   memset(&res, 0, sizeof(res));
 
-  // ===================================================
-  // 1. PEMERIKSAAN BYPASS MODE MANUAL
-  // ===================================================
-  if (config.operatingMode == MODE_MANUAL) {
-    state.previousOperatingMode = MODE_MANUAL;
-    res.targets = currentActuators; // Pertahankan status manual saat ini
-    res.status = AUTO_STATUS_BYPASS_MANUAL;
-    res.hasChanges = false;
-    snprintf(res.reason, sizeof(res.reason), "BYPASS_MANUAL: Mode operasi chamber adalah MANUAL");
-    return res;
+  if (!state.isInitialized) {
+    state.lastLedHeater = currentActuators.ledHeater;
+    state.lastMistMaker = currentActuators.mistMaker;
+    state.lastFanSpeed  = currentActuators.fanSpeed;
+    state.previousOperatingMode = config.operatingMode;
+    state.isInitialized = true;
   }
 
-  // Deteksi transisi dari MANUAL ke AUTO
-  if (state.previousOperatingMode == MODE_MANUAL) {
-    state.previousOperatingMode = MODE_AUTO;
-    if (!state.isInitialized) {
-      state.lastMistDecision = currentActuators.mistMaker;
-      state.lastBlowerDecision = currentActuators.blower;
-      state.lastIntakeFan = currentActuators.intakeFan;
-      state.lastExhaustFan = currentActuators.exhaustFan;
-      state.mistTurnedOffAt = 0; // 0 menandakan belum pernah ada siklus turn-off aktif (tidak terkunci cooldown awal)
-      state.mistTurnedOnAt = 0;
-      state.isInitialized = true;
-    }
-  }
+  // Validasi integritas konfigurasi sebelum digunakan
+  char cfgErr[96] = {0};
+  bool configValid = validateChamberConfig(config, cfgErr, sizeof(cfgErr));
 
-  // ===================================================
-  // 2. VALIDASI KEABSAHAN & STATUS SETPOINT
-  // ===================================================
-  // Setpoint wajib berstatus CONFIRMED (bukan DEFAULT_UNCONFIRMED)
-  if (config.status != CONFIG_STATUS_CONFIRMED) {
-    res.targets = getSafeActuatorTargets(currentActuators, evalCfg);
-    res.status = AUTO_STATUS_FAILSAFE_UNCONFIRMED_CFG;
-    res.hasChanges = haveActuatorTargetsChanged(currentActuators, res.targets);
-    snprintf(res.reason, sizeof(res.reason),
-             "FAILSAFE_UNCONFIRMED_CFG: Setpoint belum dikonfirmasi dari server (status=%u)",
-             config.status);
-    return res;
-  }
+  bool tempOk   = isTemperatureHealthy(sensor, currentMillis, evalCfg);
+  bool humOk    = isHumidityHealthy(sensor, currentMillis, evalCfg);
+  bool overtemp = configValid ? isOvertemperature(config, sensor, currentMillis, evalCfg)
+                              : (tempOk && sensor.temperature >= evalCfg.absoluteMaxTempC);
 
-  // Validasi integritas header konfigurasi
-  if (config.magic != CONFIG_MAGIC || config.schemaVersion != CURRENT_CONFIG_SCHEMA_VERSION) {
-    res.targets = getSafeActuatorTargets(currentActuators, evalCfg);
-    res.status = AUTO_STATUS_FAILSAFE_UNCONFIRMED_CFG;
-    res.hasChanges = haveActuatorTargetsChanged(currentActuators, res.targets);
-    snprintf(res.reason, sizeof(res.reason), "FAILSAFE_INVALID_CONFIG: Magic atau skema versi korup");
-    return res;
-  }
+  // Perbarui status cooldown Mist Maker
+  bool inCooldown = configValid ? isMistCooldownActive(config, state, currentMillis) : false;
 
-  // Validasi relasi rentang setpoint (lower <= setpoint <= upper)
-  if (config.tempLower > config.tempSetpoint || config.tempSetpoint > config.tempUpper ||
-      config.humidityLower > config.humiditySetpoint || config.humiditySetpoint > config.humidityUpper) {
-    res.targets = getSafeActuatorTargets(currentActuators, evalCfg);
-    res.status = AUTO_STATUS_FAILSAFE_UNCONFIRMED_CFG;
-    res.hasChanges = haveActuatorTargetsChanged(currentActuators, res.targets);
-    snprintf(res.reason, sizeof(res.reason), "FAILSAFE_INVALID_CONFIG: Rentang setpoint terbalik");
-    return res;
-  }
-
-  // ===================================================
-  // 3. PEMERIKSAAN KONEKSI MQTT (OTONOMI OFFLINE)
-  // ===================================================
-  if (!isMqttConnected && !evalCfg.allowControlWhenMqttDisconnected) {
-    res.targets = getSafeActuatorTargets(currentActuators, evalCfg);
-    res.status = AUTO_STATUS_FAILSAFE_MQTT_OFFLINE;
-    res.hasChanges = haveActuatorTargetsChanged(currentActuators, res.targets);
-    snprintf(res.reason, sizeof(res.reason), "FAILSAFE_MQTT_OFFLINE: Broker terputus dan kontrol offline dinonaktifkan");
-    return res;
-  }
-
-  // ===================================================
-  // 4. PEMERIKSAAN INTEGRITAS & KESEHATAN SENSOR
-  // ===================================================
-  // Flag keabsahan pembacaan hardware
-  if (!sensor.isValid) {
-    res.targets = getSafeActuatorTargets(currentActuators, evalCfg);
-    res.status = AUTO_STATUS_FAILSAFE_INVALID_DATA;
-    res.hasChanges = haveActuatorTargetsChanged(currentActuators, res.targets);
-    snprintf(res.reason, sizeof(res.reason), "FAILSAFE_INVALID_DATA: Flag pembacaan sensor hardware tidak valid");
-    return res;
-  }
-
-  // Pemeriksaan telemetri kedaluwarsa (stale telemetry) dengan unsigned arithmetic (aman terhadap roll-over millis)
-  uint32_t elapsedSensorMs = currentMillis - sensor.timestampMs;
-  if (elapsedSensorMs > evalCfg.staleTelemetryTimeoutMs) {
-    res.targets = getSafeActuatorTargets(currentActuators, evalCfg);
-    res.status = AUTO_STATUS_FAILSAFE_STALE;
-    res.hasChanges = haveActuatorTargetsChanged(currentActuators, res.targets);
-    snprintf(res.reason, sizeof(res.reason),
-             "FAILSAFE_STALE: Data sensor kedaluwarsa (%u ms > %u ms)",
-             elapsedSensorMs, evalCfg.staleTelemetryTimeoutMs);
-    return res;
-  }
-
-  // Pemeriksaan nilai non-finite (NaN / Inf)
-  if (std::isnan(sensor.tempAvg) || std::isinf(sensor.tempAvg) ||
-      std::isnan(sensor.humidityAvg) || std::isinf(sensor.humidityAvg)) {
-    res.targets = getSafeActuatorTargets(currentActuators, evalCfg);
-    res.status = AUTO_STATUS_FAILSAFE_INVALID_DATA;
-    res.hasChanges = haveActuatorTargetsChanged(currentActuators, res.targets);
-    snprintf(res.reason, sizeof(res.reason), "FAILSAFE_INVALID_DATA: Nilai sensor non-finite (NaN/Inf)");
-    return res;
-  }
-
-  // Pemeriksaan rentang fisik suhu
-  if (sensor.tempAvg < evalCfg.validTempMin || sensor.tempAvg > evalCfg.validTempMax) {
-    res.targets = getSafeActuatorTargets(currentActuators, evalCfg);
-    res.status = AUTO_STATUS_FAILSAFE_INVALID_DATA;
-    res.hasChanges = haveActuatorTargetsChanged(currentActuators, res.targets);
-    snprintf(res.reason, sizeof(res.reason),
-             "FAILSAFE_INVALID_DATA: Suhu (%.1f C) di luar rentang valid (%.1f - %.1f C)",
-             sensor.tempAvg, evalCfg.validTempMin, evalCfg.validTempMax);
-    return res;
-  }
-
-  // Pemeriksaan rentang fisik kelembapan
-  if (sensor.humidityAvg < evalCfg.validHumidityMin || sensor.humidityAvg > evalCfg.validHumidityMax) {
-    res.targets = getSafeActuatorTargets(currentActuators, evalCfg);
-    res.status = AUTO_STATUS_FAILSAFE_INVALID_DATA;
-    res.hasChanges = haveActuatorTargetsChanged(currentActuators, res.targets);
-    snprintf(res.reason, sizeof(res.reason),
-             "FAILSAFE_INVALID_DATA: Kelembapan (%.1f %%) di luar rentang valid (%.1f - %.1f %%)",
-             sensor.humidityAvg, evalCfg.validHumidityMin, evalCfg.validHumidityMax);
-    return res;
-  }
-
-  // Pemeriksaan rentang level air
-  if (sensor.waterLevel < 0 || sensor.waterLevel > 100) {
-    res.targets = getSafeActuatorTargets(currentActuators, evalCfg);
-    res.status = AUTO_STATUS_FAILSAFE_INVALID_DATA;
-    res.hasChanges = haveActuatorTargetsChanged(currentActuators, res.targets);
-    snprintf(res.reason, sizeof(res.reason),
-             "FAILSAFE_INVALID_DATA: Level air (%d %%) di luar rentang valid (0 - 100 %%)",
-             sensor.waterLevel);
-    return res;
-  }
-
-  // ===================================================
-  // 5. EVALUASI MIKROKLIMAT DETERMINISTIK
-  // ===================================================
-  AutoActuatorTargets proposed = currentActuators;
-
-  // --- A. Lampu (1..5): Selalu Manual Only ---
-  proposed.lampu1 = currentActuators.lampu1;
-  proposed.lampu2 = currentActuators.lampu2;
-  proposed.lampu3 = currentActuators.lampu3;
-  proposed.lampu4 = currentActuators.lampu4;
-  proposed.lampu5 = currentActuators.lampu5;
-
-  // --- B. Proteksi Air Kering & Kelembapan (Mist Maker & Blower) ---
-  bool isWaterLow = (sensor.waterLevel < evalCfg.dryRunWaterLevelThreshold);
-  bool isHoldingDeadband = false;
-
-  if (isWaterLow) {
-    // Interlock Keras: Air rendah -> Mist Maker WAJIB OFF
-    if (state.lastMistDecision) {
+  // Periksa batas waktu maksimal Mist Maker ON kontinu (berlaku di AUTO & MANUAL)
+  bool mistTimeoutTriggered = false;
+  if (state.lastMistMaker && state.mistOnTimerActive && configValid) {
+    uint32_t maxOnMs = (uint32_t)config.mistMaxOnDurationSec * 1000U;
+    if ((currentMillis - state.mistTurnedOnAt) >= maxOnMs) {
+      mistTimeoutTriggered = true;
+      state.mistOnTimerActive = false;
+      state.mistCooldownActive = true;
       state.mistTurnedOffAt = currentMillis;
+      inCooldown = (config.mistCooldownSec > 0);
     }
+  }
+
+  AutoActuatorTargets proposed = currentActuators;
+  bool safetyOverride = false;
+  ControllerState ctrlState = CTRL_STATE_NORMAL;
+  char reasonBuf[160] = {0};
+
+  const uint8_t effMistMode = getEffectiveActuatorMode(config, ACTUATOR_MIST_MAKER);
+  const uint8_t effLedMode  = getEffectiveActuatorMode(config, ACTUATOR_LED_HEATER);
+  const uint8_t effFanMode  = getEffectiveActuatorMode(config, ACTUATOR_FAN);
+  const bool allManual = (effMistMode == MODE_MANUAL && effLedMode == MODE_MANUAL && effFanMode == MODE_MANUAL);
+  const bool anyManual = (effMistMode == MODE_MANUAL || effLedMode == MODE_MANUAL || effFanMode == MODE_MANUAL);
+
+  state.previousOperatingMode = anyManual ? MODE_MANUAL : MODE_AUTO;
+
+  if (!configValid) {
+    proposed.ledHeater = false;
     proposed.mistMaker = false;
-    state.lastMistDecision = false;
-
-    // Evaluasi post-purge blower jika mist baru saja mati
-    uint32_t blowerDelayMs = (uint32_t)config.blowerDelay * 1000U;
-    if (blowerDelayMs > 0 && (state.mistTurnedOffAt > 0) &&
-        ((currentMillis - state.mistTurnedOffAt) < blowerDelayMs)) {
-      proposed.blower = true;
-      state.lastBlowerDecision = true;
-    } else {
-      proposed.blower = false;
-      state.lastBlowerDecision = false;
-    }
+    proposed.fanSpeed  = evalCfg.failsafeVentilationSpeed;
+    state.tempCoolingEngaged = false;
+    state.humVentEngaged = false;
+    state.coolingEngaged = false;
+    safetyOverride = true;
+    ctrlState = CTRL_STATE_FAILSAFE;
+    snprintf(reasonBuf, sizeof(reasonBuf), "FAILSAFE: Konfigurasi setpoint tidak valid (%s)", cfgErr);
   } else {
-    // Air cukup: evaluasi kelembaban mikroklimat
-    float humLowThreshold = config.humidityLower - evalCfg.hysteresisHumidity;
-    float humTargetThreshold = config.humiditySetpoint + evalCfg.hysteresisHumidity;
+    if (overtemp) {
+      state.tempCoolingEngaged = true;
+      state.humVentEngaged = false;
+      state.coolingEngaged = true;
+    } else if (!tempOk) {
+      state.tempCoolingEngaged = false;
+      state.humVentEngaged = false;
+      state.coolingEngaged = false;
+    } else {
+      bool needTempCooling    = (sensor.temperature >= config.tempUpper);
+      bool releaseTempCooling = (sensor.temperature <= (config.tempUpper - evalCfg.hysteresisTempC));
+      if (needTempCooling) {
+        state.tempCoolingEngaged = true;
+      } else if (state.tempCoolingEngaged && releaseTempCooling) {
+        state.tempCoolingEngaged = false;
+      }
 
-    if (sensor.humidityAvg < humLowThreshold) {
-      // Kelembapan rendah: kandidat Mist ON
-      // Periksa cooldown mistOff sebelum menyalakan piezoelektrik
-      uint32_t mistOffMs = (uint32_t)config.mistOff * 1000U;
-      if (mistOffMs > 0 && !state.lastMistDecision && (state.mistTurnedOffAt > 0) &&
-          ((currentMillis - state.mistTurnedOffAt) < mistOffMs)) {
-        // Masih dalam periode cooldown istirahat mist maker
-        proposed.mistMaker = false;
-        state.lastMistDecision = false;
+      bool needHumVent    = humOk && (sensor.humidity > (config.humidityUpper + evalCfg.hysteresisHumidityPct));
+      bool releaseHumVent = !humOk || (sensor.humidity <= config.humidityUpper);
+      if (needHumVent) {
+        state.humVentEngaged = true;
+      } else if (state.humVentEngaged && releaseHumVent) {
+        state.humVentEngaged = false;
+      }
 
-        // Blower post-purge tetap diizinkan selama delay
-        uint32_t blowerDelayMs = (uint32_t)config.blowerDelay * 1000U;
-        if (blowerDelayMs > 0 && (state.mistTurnedOffAt > 0) &&
-            ((currentMillis - state.mistTurnedOffAt) < blowerDelayMs)) {
-          proposed.blower = true;
-          state.lastBlowerDecision = true;
-        } else {
-          proposed.blower = false;
-          state.lastBlowerDecision = false;
-        }
+      state.coolingEngaged = (state.tempCoolingEngaged || state.humVentEngaged);
+    }
+
+    // A. FAN GROUP (GPIO 18) — Independen AUTO / MANUAL + Global Safety
+    uint8_t clampedManualFan = (manualTargets.fanSpeed > 100) ? 100 : manualTargets.fanSpeed;
+    if (overtemp) {
+      uint8_t safetyFan = (config.fanCoolingSpeed > evalCfg.safetyCoolingFanSpeed)
+                              ? config.fanCoolingSpeed
+                              : evalCfg.safetyCoolingFanSpeed;
+      proposed.fanSpeed = (effFanMode == MODE_MANUAL)
+                              ? ((clampedManualFan < evalCfg.safetyCoolingFanSpeed)
+                                     ? evalCfg.safetyCoolingFanSpeed
+                                     : clampedManualFan)
+                              : safetyFan;
+      safetyOverride = true;
+    } else if (effFanMode == MODE_MANUAL) {
+      proposed.fanSpeed = clampedManualFan;
+    } else if (!tempOk) {
+      proposed.fanSpeed = evalCfg.failsafeVentilationSpeed;
+      safetyOverride = true;
+    } else {
+      proposed.fanSpeed = state.coolingEngaged
+                              ? config.fanCoolingSpeed
+                              : config.fanVentilationSpeed;
+    }
+
+    // B. LED HEATER (GPIO 27) — Independen AUTO / MANUAL + Interlock Cooling/Dehumidifying
+    bool manualHeaterInterlocked = false;
+    if (overtemp) {
+      proposed.ledHeater = false;
+      safetyOverride = true;
+    } else if (!tempOk) {
+      proposed.ledHeater = false;
+      if (effLedMode == MODE_AUTO || manualTargets.ledHeater) {
+        safetyOverride = true;
+      }
+    } else if (state.tempCoolingEngaged || state.humVentEngaged) {
+      proposed.ledHeater = false;
+      if (effLedMode == MODE_MANUAL && manualTargets.ledHeater) {
+        safetyOverride = true;
+        manualHeaterInterlocked = true;
+      }
+    } else if (effLedMode == MODE_MANUAL) {
+      proposed.ledHeater = manualTargets.ledHeater;
+    } else {
+      if (sensor.temperature < config.tempLower) {
+        proposed.ledHeater = true;
+      } else if (sensor.temperature >= config.tempSetpoint) {
+        proposed.ledHeater = false;
       } else {
-        // Cooldown lolos: Mist Maker dinyalakan
-        proposed.mistMaker = true;
-        state.lastMistDecision = true;
-        state.mistTurnedOnAt = currentMillis;
+        proposed.ledHeater = state.lastLedHeater;
+      }
+    }
 
-        // Blower langsung aktif sinkron dengan Mist Maker
-        proposed.blower = true;
-        state.lastBlowerDecision = true;
-      }
-    } else if (sensor.humidityAvg >= humTargetThreshold) {
-      // Kelembapan telah mencapai target batas atas: Mist Maker dimatikan
-      if (state.lastMistDecision) {
-        state.mistTurnedOffAt = currentMillis;
-      }
+    // C. MIST MAKER (GPIO 26) — Independen AUTO / MANUAL + Max-ON & Cooldown
+    if (!humOk) {
       proposed.mistMaker = false;
-      state.lastMistDecision = false;
-
-      // Evaluasi post-purge blower selama blowerDelay detik
-      uint32_t blowerDelayMs = (uint32_t)config.blowerDelay * 1000U;
-      if (blowerDelayMs > 0 && (state.mistTurnedOffAt > 0) &&
-          ((currentMillis - state.mistTurnedOffAt) < blowerDelayMs)) {
-        proposed.blower = true;
-        state.lastBlowerDecision = true;
-      } else {
-        proposed.blower = false;
-        state.lastBlowerDecision = false;
+      if (effMistMode == MODE_AUTO || manualTargets.mistMaker) {
+        safetyOverride = true;
       }
+    } else if (mistTimeoutTriggered) {
+      proposed.mistMaker = false;
+      safetyOverride = true;
+      if (effMistMode == MODE_MANUAL) {
+        res.manualMistTargetReset = true;
+      }
+    } else if (inCooldown) {
+      proposed.mistMaker = false;
+      if (effMistMode == MODE_MANUAL && manualTargets.mistMaker) {
+        safetyOverride = true;
+      }
+    } else if (state.humVentEngaged) {
+      proposed.mistMaker = false;
+      if (effMistMode == MODE_MANUAL && manualTargets.mistMaker) {
+        safetyOverride = true;
+      }
+    } else if (effMistMode == MODE_MANUAL) {
+      proposed.mistMaker = manualTargets.mistMaker;
     } else {
-      // Berada di dalam deadband histeresis [humLowThreshold, humTargetThreshold)
-      isHoldingDeadband = true;
-      proposed.mistMaker = state.lastMistDecision;
-
-      if (proposed.mistMaker) {
-        proposed.blower = true;
-        state.lastBlowerDecision = true;
+      if (sensor.humidity < config.humidityLower) {
+        proposed.mistMaker = true;
+      } else if (sensor.humidity >= config.humiditySetpoint) {
+        proposed.mistMaker = false;
       } else {
-        uint32_t blowerDelayMs = (uint32_t)config.blowerDelay * 1000U;
-        if (blowerDelayMs > 0 && (state.mistTurnedOffAt > 0) &&
-            ((currentMillis - state.mistTurnedOffAt) < blowerDelayMs)) {
-          proposed.blower = true;
-          state.lastBlowerDecision = true;
-        } else {
-          proposed.blower = false;
-          state.lastBlowerDecision = false;
-        }
+        proposed.mistMaker = state.lastMistMaker;
+      }
+    }
+
+    // D. Controller State & Reason (Prioritas Deterministik)
+    if (overtemp) {
+      ctrlState = CTRL_STATE_SAFETY_OVERRIDE;
+      snprintf(reasonBuf, sizeof(reasonBuf),
+               "SAFETY_OVERRIDE: Overtemperature (%.1f C) -> Heater OFF, Fan %u%%",
+               sensor.temperature, proposed.fanSpeed);
+    } else if (!allManual && !tempOk && !humOk) {
+      ctrlState = CTRL_STATE_FAILSAFE;
+      snprintf(reasonBuf, sizeof(reasonBuf),
+               "FAILSAFE: Sensor AHT20 (suhu & kelembapan) gagal/stale -> Heater & Mist OFF, Fan %u%%",
+               proposed.fanSpeed);
+    } else if (safetyOverride && (!tempOk || !humOk)) {
+      ctrlState = CTRL_STATE_SAFETY_OVERRIDE;
+      snprintf(reasonBuf, sizeof(reasonBuf),
+               "SAFETY_OVERRIDE: Sensor AHT20 tidak valid/stale -> Aktuator terdampak dipaksa OFF");
+    } else if (manualHeaterInterlocked) {
+      ctrlState = CTRL_STATE_SAFETY_OVERRIDE;
+      snprintf(reasonBuf, sizeof(reasonBuf),
+               "SAFETY_OVERRIDE: Interlock cooling/dehumidifying aktif -> LED Heater dipaksa OFF");
+    } else if (mistTimeoutTriggered) {
+      ctrlState = (effMistMode == MODE_MANUAL) ? CTRL_STATE_SAFETY_OVERRIDE : CTRL_STATE_COOLDOWN;
+      snprintf(reasonBuf, sizeof(reasonBuf),
+               "COOLDOWN: Mist Maker mencapai batas ON maks (%us) -> OFF & mulai cooldown %us",
+               config.mistMaxOnDurationSec, config.mistCooldownSec);
+    } else if (inCooldown && ((effMistMode == MODE_MANUAL && manualTargets.mistMaker) ||
+                              (effMistMode == MODE_AUTO && humOk && sensor.humidity < config.humidityLower))) {
+      ctrlState = (effMistMode == MODE_MANUAL && manualTargets.mistMaker)
+                      ? CTRL_STATE_SAFETY_OVERRIDE
+                      : CTRL_STATE_COOLDOWN;
+      snprintf(reasonBuf, sizeof(reasonBuf),
+               "COOLDOWN: Mist Maker dalam masa cooldown (%us) -> ditahan OFF",
+               config.mistCooldownSec);
+    } else if (allManual) {
+      ctrlState = CTRL_STATE_MANUAL;
+      snprintf(reasonBuf, sizeof(reasonBuf), "MANUAL: Mengikuti perintah manual pengguna");
+    } else if (state.tempCoolingEngaged && effFanMode == MODE_AUTO) {
+      ctrlState = CTRL_STATE_COOLING;
+      snprintf(reasonBuf, sizeof(reasonBuf),
+               "COOLING: Suhu tinggi %.1f C (>= %.1f C) -> Heater OFF, Fan %u%%",
+               sensor.temperature, config.tempUpper, proposed.fanSpeed);
+    } else if (state.humVentEngaged && effFanMode == MODE_AUTO) {
+      ctrlState = CTRL_STATE_DEHUMIDIFYING;
+      snprintf(reasonBuf, sizeof(reasonBuf),
+               "DEHUMIDIFYING: RH tinggi %.1f%% (> %.1f%%) -> Heater OFF, Fan %u%%",
+               sensor.humidity, config.humidityUpper, proposed.fanSpeed);
+    } else if (proposed.ledHeater && effLedMode == MODE_AUTO) {
+      ctrlState = CTRL_STATE_HEATING;
+      snprintf(reasonBuf, sizeof(reasonBuf),
+               "HEATING: Suhu %.1f C < target %.1f C -> LED Heater ON, Fan %u%%",
+               sensor.temperature, config.tempSetpoint, proposed.fanSpeed);
+    } else if (proposed.mistMaker && effMistMode == MODE_AUTO) {
+      ctrlState = CTRL_STATE_HUMIDIFYING;
+      snprintf(reasonBuf, sizeof(reasonBuf),
+               "HUMIDIFYING: RH %.1f%% < target %.1f%% -> Mist Maker ON",
+               sensor.humidity, config.humiditySetpoint);
+    } else if (anyManual) {
+      ctrlState = CTRL_STATE_MANUAL;
+      snprintf(reasonBuf, sizeof(reasonBuf),
+               "MIXED/MANUAL: Suhu %.1f C, RH %.1f%%, Fan %u%%",
+               sensor.temperature, sensor.humidity, proposed.fanSpeed);
+    } else {
+      ctrlState = CTRL_STATE_NORMAL;
+      snprintf(reasonBuf, sizeof(reasonBuf),
+               "NORMAL: Suhu %.1f C, RH %.1f%%, Fan %u%%",
+               sensor.temperature, sensor.humidity, proposed.fanSpeed);
+    }
+  }
+
+  // ===================================================
+  // PERBARUI TIMER MIST MAKER BERDASARKAN TRANSISI AKTUAL
+  // ===================================================
+  if (proposed.mistMaker && !state.lastMistMaker) {
+    // Transisi OFF -> ON
+    state.mistOnTimerActive = true;
+    state.mistTurnedOnAt = currentMillis;
+  } else if (!proposed.mistMaker && state.lastMistMaker) {
+    // Transisi ON -> OFF
+    state.mistOnTimerActive = false;
+    if (!mistTimeoutTriggered) {
+      state.mistTurnedOffAt = currentMillis;
+      if (configValid && config.mistCooldownSec > 0) {
+        state.mistCooldownActive = true;
       }
     }
   }
 
-  // --- C. Suhu & Kontrol Kecepatan Kipas Intake / Exhaust (dengan Ambang Pelepasan Histeresis) ---
-  float tempHighThreshold = config.tempUpper + evalCfg.hysteresisTemp;
-  float tempLowThreshold = config.tempLower - evalCfg.hysteresisTemp;
+  state.lastLedHeater = proposed.ledHeater;
+  state.lastMistMaker = proposed.mistMaker;
+  state.lastFanSpeed  = proposed.fanSpeed;
 
-  bool isOverheatEngaged = (sensor.tempAvg > tempHighThreshold);
-  bool isUndercoolEngaged = (sensor.tempAvg < tempLowThreshold);
-  bool wasOverheat = (state.lastIntakeFan >= evalCfg.overheatFanSpeed);
-  bool wasUndercool = (state.lastIntakeFan <= evalCfg.undercoolFanSpeed && state.lastIntakeFan > 0);
-
-  if (isOverheatEngaged || (wasOverheat && sensor.tempAvg > config.tempUpper)) {
-    // Overheat aktif atau ditahan hingga suhu turun ke <= tempUpper (ambang pelepasan)
-    proposed.intakeFan = evalCfg.overheatFanSpeed;
-    proposed.exhaustFan = evalCfg.overheatFanSpeed;
-  } else if (isUndercoolEngaged || (wasUndercool && sensor.tempAvg < config.tempLower)) {
-    // Undercool aktif atau ditahan hingga suhu naik ke >= tempLower (ambang pelepasan)
-    proposed.intakeFan = evalCfg.undercoolFanSpeed;
-    proposed.exhaustFan = evalCfg.undercoolFanSpeed;
-  } else {
-    // Kondisi Normal: Kipas beroperasi pada kecepatan setpoint default pengguna
-    proposed.intakeFan = config.intakeFanSpeed;
-    proposed.exhaustFan = config.exhaustFanSpeed;
-  }
-
-  state.lastIntakeFan = proposed.intakeFan;
-  state.lastExhaustFan = proposed.exhaustFan;
-
-  // ===================================================
-  // 6. DETEKSI PERUBAHAN PERINTAH & ALASAN
-  // ===================================================
-  bool hasChanges = haveActuatorTargetsChanged(currentActuators, proposed);
   res.targets = proposed;
-  res.hasChanges = hasChanges;
-
-  if (isWaterLow) {
-    res.status = AUTO_STATUS_FAILSAFE_LOW_WATER;
-    snprintf(res.reason, sizeof(res.reason),
-             "FAILSAFE_LOW_WATER: Level air (%d %%) di bawah ambang batas keselamatan (< %d %%)",
-             sensor.waterLevel, evalCfg.dryRunWaterLevelThreshold);
-  } else if (hasChanges) {
-    res.status = AUTO_STATUS_APPLY_CHANGES;
-    snprintf(res.reason, sizeof(res.reason),
-             "APPLY_CHANGES: Target aktuator berubah (Mist=%s, Blower=%s, InFan=%u%%, ExFan=%u%%)",
-             proposed.mistMaker ? "ON" : "OFF",
-             proposed.blower ? "ON" : "OFF",
-             proposed.intakeFan, proposed.exhaustFan);
-  } else if (isHoldingDeadband) {
-    res.status = AUTO_STATUS_HOLD;
-    snprintf(res.reason, sizeof(res.reason),
-             "HOLD: Parameter kelembapan (%.1f %%) berada dalam pita deadband toleransi histeresis",
-             sensor.humidityAvg);
-  } else {
-    res.status = AUTO_STATUS_NO_OP;
-    snprintf(res.reason, sizeof(res.reason),
-             "NO_OP: Status seluruh target aktuator identik dengan status perintah aktif");
-  }
+  res.controllerState = ctrlState;
+  res.safetyOverride = safetyOverride;
+  res.hasChanges = haveActuatorTargetsChanged(currentActuators, proposed);
+  strncpy(res.reason, reasonBuf, sizeof(res.reason) - 1);
+  res.reason[sizeof(res.reason) - 1] = '\0';
 
   return res;
+}
+
+// =====================================================
+// VALIDASI EKSEKUSI PERINTAH MANUAL TERHADAP MODE & SAFETY
+// Digunakan oleh handler MQTT /control sebelum menerbitkan COMMAND_ACK
+// =====================================================
+inline bool evaluateManualCommandPolicy(
+    const ChamberConfig& config,
+    const ValidatedManualCommand& cmd,
+    const AutoSensorSnapshot& sensor,
+    AutoEvaluatorState& state,
+    uint32_t currentMillis,
+    char* rejectReason,
+    size_t maxReasonLen,
+    const AutoEvaluatorConfig& evalCfg = getDefaultAutoEvaluatorConfig()
+) {
+  if (rejectReason && maxReasonLen > 0) rejectReason[0] = '\0';
+
+  // 1. Tolak perintah manual jika mode aktuator target masih AUTO
+  if (getEffectiveActuatorMode(config, cmd.target) != MODE_MANUAL) {
+    if (rejectReason) {
+      snprintf(rejectReason, maxReasonLen,
+               "Perintah manual ditolak: Aktuator '%s' dalam mode AUTO",
+               getActuatorTargetName(cmd.target));
+    }
+    return false;
+  }
+
+  bool tempOk   = isTemperatureHealthy(sensor, currentMillis, evalCfg);
+  bool humOk    = isHumidityHealthy(sensor, currentMillis, evalCfg);
+  bool overtemp = isOvertemperature(config, sensor, currentMillis, evalCfg);
+  bool cooldown = isMistCooldownActive(config, state, currentMillis);
+
+  // 2. Safety override atas perintah LED Heater ON
+  if (cmd.target == ACTUATOR_LED_HEATER && cmd.boolValue) {
+    if (overtemp) {
+      if (rejectReason) snprintf(rejectReason, maxReasonLen, "Safety override: Overtemperature aktif, LED Heater tidak boleh ON");
+      return false;
+    }
+    if (!tempOk) {
+      if (rejectReason) snprintf(rejectReason, maxReasonLen, "Safety override: Sensor suhu AHT20 tidak valid/stale, LED Heater ditolak");
+      return false;
+    }
+    if (state.tempCoolingEngaged || state.humVentEngaged) {
+      if (rejectReason) snprintf(rejectReason, maxReasonLen, "Safety interlock: Cooling/Dehumidifying aktif, LED Heater ditolak");
+      return false;
+    }
+  }
+
+  // 3. Safety override atas perintah Mist Maker ON
+  if (cmd.target == ACTUATOR_MIST_MAKER && cmd.boolValue) {
+    if (!humOk) {
+      if (rejectReason) snprintf(rejectReason, maxReasonLen, "Safety override: Sensor kelembapan AHT20 tidak valid/stale, Mist Maker ditolak");
+      return false;
+    }
+    if (cooldown) {
+      if (rejectReason) snprintf(rejectReason, maxReasonLen, "Safety override: Mist Maker sedang dalam masa cooldown (%us)", config.mistCooldownSec);
+      return false;
+    }
+  }
+
+  // 4. Safety override atas perintah Fan saat overtemperature
+  if (cmd.target == ACTUATOR_FAN && overtemp && cmd.fanSpeed < evalCfg.safetyCoolingFanSpeed) {
+    if (rejectReason) snprintf(rejectReason, maxReasonLen, "Safety override: Overtemperature aktif, Fan tidak boleh di bawah %u%%", evalCfg.safetyCoolingFanSpeed);
+    return false;
+  }
+
+  return true;
 }
 
 #endif // AUTO_EVALUATOR_H

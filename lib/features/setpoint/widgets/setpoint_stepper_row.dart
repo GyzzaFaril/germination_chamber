@@ -11,6 +11,8 @@ class SetpointStepperRow extends StatelessWidget {
   final String unit;
   final bool isDecimal;
   final ValueChanged<String> onSubmitted;
+  final ValueChanged<String>? onChanged;
+  final String? errorText;
   final VoidCallback? onDecrement;
   final VoidCallback? onIncrement;
   final Key? decKey;
@@ -26,6 +28,8 @@ class SetpointStepperRow extends StatelessWidget {
     required this.unit,
     this.isDecimal = false,
     required this.onSubmitted,
+    this.onChanged,
+    this.errorText,
     required this.onDecrement,
     required this.onIncrement,
     this.decKey,
@@ -37,6 +41,8 @@ class SetpointStepperRow extends StatelessWidget {
   double _getFieldWidth(String unit) {
     switch (unit) {
       case 'lux':
+        return 40.0;
+      case 's':
         return 40.0;
       case '°C':
         return 34.0;
@@ -51,7 +57,7 @@ class SetpointStepperRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
+    final rowWidget = LayoutBuilder(
       builder: (context, constraints) {
         final isVeryNarrow = constraints.maxWidth < 260;
         final controls = _buildControls(context);
@@ -83,7 +89,7 @@ class SetpointStepperRow extends StatelessWidget {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            // Label Parameter (Mendukung multi-baris seperti 'Kecepatan\nIntake' atau 'setelah\nMist OFF')
+            // Label Parameter
             Expanded(
               child: Text(
                 label,
@@ -102,6 +108,27 @@ class SetpointStepperRow extends StatelessWidget {
           ],
         );
       },
+    );
+
+    if (errorText == null) {
+      return rowWidget;
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        rowWidget,
+        const SizedBox(height: 4),
+        Text(
+          errorText!,
+          style: const TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w500,
+            color: Color(0xFFDC2626),
+          ),
+        ),
+      ],
     );
   }
 
@@ -131,16 +158,21 @@ class SetpointStepperRow extends StatelessWidget {
             animation: focusNode,
             builder: (context, child) {
               final isFocused = focusNode.hasFocus;
+              final hasError = errorText != null;
               return Container(
                 key: valKey,
                 width: 96,
                 height: 32,
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF1F5F9), // Slate 100 - Always light gray
+                  color: hasError
+                      ? const Color(0xFFFEF2F2)
+                      : const Color(0xFFF1F5F9), // Slate 100 - Always light gray
                   borderRadius: BorderRadius.circular(6),
-                  border: isFocused
-                      ? Border.all(color: AppColors.primary, width: 1.0)
-                      : Border.all(color: Colors.transparent, width: 1.0),
+                  border: hasError
+                      ? Border.all(color: const Color(0xFFDC2626), width: 1.2)
+                      : (isFocused
+                          ? Border.all(color: AppColors.primary, width: 1.0)
+                          : Border.all(color: Colors.transparent, width: 1.0)),
                 ),
                 alignment: Alignment.center,
                 padding: const EdgeInsets.symmetric(horizontal: 2),
@@ -165,14 +197,19 @@ class SetpointStepperRow extends StatelessWidget {
                           focusNode: focusNode,
                           keyboardType: TextInputType.numberWithOptions(
                             decimal: isDecimal,
+                            signed: true,
                           ),
                           inputFormatters: isDecimal
                               ? [
                                   FilteringTextInputFormatter.allow(
-                                    RegExp(r'^\d*[\.,]?\d*'),
+                                    RegExp(r'^-?\d*[\.,]?\d*'),
                                   ),
                                 ]
-                              : [FilteringTextInputFormatter.digitsOnly],
+                              : [
+                                  FilteringTextInputFormatter.allow(
+                                    RegExp(r'^-?\d*'),
+                                  ),
+                                ],
                           textAlign: TextAlign.center,
                           cursorColor: AppColors.primary,
                           cursorWidth: 1.5,
@@ -196,6 +233,7 @@ class SetpointStepperRow extends StatelessWidget {
                             errorBorder: InputBorder.none,
                             disabledBorder: InputBorder.none,
                           ),
+                          onChanged: onChanged,
                           onSubmitted: (val) {
                             onSubmitted(val);
                             focusNode.unfocus();

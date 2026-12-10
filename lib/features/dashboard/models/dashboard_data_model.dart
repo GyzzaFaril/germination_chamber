@@ -52,6 +52,24 @@ class DashboardDataModel {
   final String waterLevelSubtitle;
   final String lightConditionSubtitle;
 
+  // Firmware v2 hardware fields
+  final String temperatureDisplay;
+  final String temperatureStatus;
+  final String humidityDisplay;
+  final String humidityStatus;
+  final String lightLuxDisplay;
+  final String soilMoistureRawDisplay;
+  final String soilMoisturePercentDisplay;
+  final String soilMoistureStatus;
+  final bool? aht20Valid;
+  final bool? bh1750Valid;
+  final bool? soilValid;
+  final String controllerState;
+  final bool safetyOverride;
+  final bool physicalOutputsEnabled;
+  final String? requestedActuatorSummary;
+  final int? mistCooldownRemainingSec;
+
   const DashboardDataModel({
     required this.timeText,
     required this.dateText,
@@ -68,5 +86,24 @@ class DashboardDataModel {
     required this.waterLevelStatus,
     required this.waterLevelSubtitle,
     required this.lightConditionSubtitle,
-  });
+    String? temperatureDisplay,
+    this.temperatureStatus = 'Normal',
+    String? humidityDisplay,
+    this.humidityStatus = 'Normal',
+    String? lightLuxDisplay,
+    this.soilMoistureRawDisplay = '--',
+    this.soilMoisturePercentDisplay = 'Uncalibrated',
+    this.soilMoistureStatus = 'Uncalibrated',
+    this.aht20Valid,
+    this.bh1750Valid,
+    this.soilValid,
+    String? controllerState,
+    this.safetyOverride = false,
+    this.physicalOutputsEnabled = true,
+    this.requestedActuatorSummary,
+    this.mistCooldownRemainingSec,
+  })  : temperatureDisplay = temperatureDisplay ?? '--',
+        humidityDisplay = humidityDisplay ?? '--',
+        lightLuxDisplay = lightLuxDisplay ?? '--',
+        controllerState = controllerState ?? systemState;
 }

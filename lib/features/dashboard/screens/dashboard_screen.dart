@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../../core/network/rest_screen_poller.dart';
 import '../../../core/responsive/responsive_context.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_radius.dart';
@@ -6,21 +8,19 @@ import '../../../core/theme/app_typography.dart';
 import '../models/dashboard_data_model.dart';
 import '../services/dashboard_service.dart';
 import '../widgets/device_status_card.dart';
-import '../widgets/light_condition_card.dart';
-import '../widgets/light_metric_card.dart';
-import '../widgets/sensor_metric_card.dart';
 import '../widgets/system_banner_card.dart';
-import '../widgets/water_level_card.dart';
 import '../../device_control/services/device_control_controller.dart';
 import '../../devices/models/chamber_slave_data.dart';
 import '../../devices/services/device_controller.dart';
 import '../../devices/widgets/device_selector.dart';
-import '../../notifications/widgets/notification_bell_button.dart';
-
 import '../../monitoring/services/monitoring_api_service.dart';
+import '../../monitoring/widgets/current_sensor_card.dart';
+import '../../notifications/widgets/notification_bell_button.dart';
 import '../../sensor/services/telemetry_service.dart';
 
-/// Screen utama Dashboard Germination Chamber sesuai desain Figma
+/// Screen utama Dashboard Germination Chamber (Firmware v2 Hardware Alignment).
+/// Menampilkan 4 sensor aktual (AHT20 Temp/RH, BH1750 Lux, Soil Moisture V1.2),
+/// 3 aktuator aktual (LED Heater, Mist Maker, Shared Fan Group), dan status controller.
 class DashboardScreen extends StatefulWidget {
   final DashboardDataModel? customData;
   final MonitoringApiService? apiService;
@@ -37,6 +37,7 @@ class DashboardScreen extends StatefulWidget {
 
 class _DashboardScreenState extends State<DashboardScreen> {
   late final MonitoringApiService _apiService;
+  RestScreenPoller? _poller;
   String? _lastLoadedSlaveKey;
   String? _dbTimeText;
   String? _dbDateText;
@@ -48,11 +49,23 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final currentKey = DeviceController.instance.selectedSlaveKey;
     _lastLoadedSlaveKey = currentKey;
     DeviceController.instance.addListener(_handleDeviceChanged);
-    _fetchLatestTelemetry(currentKey);
+    unawaited(_pollDashboardState(currentKey));
+
+    _poller = RestScreenPoller(
+      interval: const Duration(seconds: 5),
+      isEnabled: () =>
+          mounted &&
+          (widget.apiService != null ||
+              !TelemetryService.isMockDataSource ||
+              DeviceControlController.instance.apiService != null),
+      onPoll: () =>
+          _pollDashboardState(DeviceController.instance.selectedSlaveKey),
+    )..start();
   }
 
   @override
   void dispose() {
+    _poller?.dispose();
     DeviceController.instance.removeListener(_handleDeviceChanged);
     super.dispose();
   }
@@ -61,7 +74,16 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final currentKey = DeviceController.instance.selectedSlaveKey;
     if (_lastLoadedSlaveKey != currentKey) {
       _lastLoadedSlaveKey = currentKey;
-      _fetchLatestTelemetry(currentKey);
+      unawaited(_pollDashboardState(currentKey));
+    }
+  }
+
+  Future<void> _pollDashboardState(String slaveKey) async {
+    await _fetchLatestTelemetry(slaveKey);
+    if (!mounted) return;
+    if (DeviceControlController.instance.apiService != null) {
+      await DeviceControlController.instance
+          .fetchActuators(slaveKey, silent: true);
     }
   }
 
@@ -80,12 +102,19 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
           DeviceController.instance.updateSlaveSensorFromLatestTelemetry(
             slaveKey: telemetry.slaveKey,
-            suhu1: telemetry.suhu1,
+            suhu1: telemetry.suhu1 ?? telemetry.suhuAvg,
             suhu2: telemetry.suhu2,
-            kelembaban1: telemetry.kelembaban1,
+            kelembaban1: telemetry.kelembaban1 ?? telemetry.kelembabanAvg,
             kelembaban2: telemetry.kelembaban2,
             waterLevel: telemetry.waterLevel,
             cahaya: telemetry.cahayaRawClear,
+            lightLux: telemetry.lightLux,
+            soilMoistureRaw: telemetry.soilMoistureRaw,
+            soilMoisturePercent: telemetry.soilMoisturePercent,
+            aht20Valid: telemetry.aht20Valid,
+            bh1750Valid: telemetry.bh1750Valid,
+            soilValid: telemetry.soilValid,
+            schemaVersion: telemetry.schemaVersion,
           );
           TelemetryService.useMqttDataSource();
 
@@ -111,18 +140,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
   static String _monthName(int month) {
     const months = [
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'Mei',
-      'Jun',
-      'Jul',
-      'Agu',
-      'Sep',
-      'Okt',
-      'Nov',
-      'Des'
+      'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
+      'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des',
     ];
     if (month >= 1 && month <= 12) {
       return months[month - 1];
@@ -144,12 +163,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
         final baseData = widget.customData ??
             DashboardService.getDataForSlave(slave.slaveKey, controlState);
 
+        final effectiveTime = (slave.lastSeenAt != null && !TelemetryService.isMockDataSource)
+            ? baseData.timeText
+            : (_dbTimeText ?? baseData.timeText);
+        final effectiveDate = (slave.lastSeenAt != null && !TelemetryService.isMockDataSource)
+            ? baseData.dateText
+            : (_dbDateText ?? baseData.dateText);
+
         final data = widget.customData ??
             DashboardDataModel(
-              timeText: _dbTimeText ??
-                  (slave.isOnline ? baseData.timeText : '--:--'),
-              dateText: _dbDateText ??
-                  (slave.isOnline ? baseData.dateText : 'Belum ada data'),
+              timeText: effectiveTime,
+              dateText: effectiveDate,
               systemState: baseData.systemState,
               systemMode: baseData.systemMode,
               subheaderText: baseData.subheaderText,
@@ -163,6 +187,22 @@ class _DashboardScreenState extends State<DashboardScreen> {
               waterLevelStatus: baseData.waterLevelStatus,
               waterLevelSubtitle: baseData.waterLevelSubtitle,
               lightConditionSubtitle: baseData.lightConditionSubtitle,
+              temperatureDisplay: baseData.temperatureDisplay,
+              temperatureStatus: baseData.temperatureStatus,
+              humidityDisplay: baseData.humidityDisplay,
+              humidityStatus: baseData.humidityStatus,
+              lightLuxDisplay: baseData.lightLuxDisplay,
+              soilMoistureRawDisplay: baseData.soilMoistureRawDisplay,
+              soilMoisturePercentDisplay: baseData.soilMoisturePercentDisplay,
+              soilMoistureStatus: baseData.soilMoistureStatus,
+              aht20Valid: baseData.aht20Valid,
+              bh1750Valid: baseData.bh1750Valid,
+              soilValid: baseData.soilValid,
+              controllerState: baseData.controllerState,
+              safetyOverride: baseData.safetyOverride,
+              physicalOutputsEnabled: baseData.physicalOutputsEnabled,
+              requestedActuatorSummary: baseData.requestedActuatorSummary,
+              mistCooldownRemainingSec: baseData.mistCooldownRemainingSec,
             );
 
         final isDesktop = context.isDesktop;
@@ -173,12 +213,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // 1. Header Bagian Atas
                 _buildHeader(context, slave, data),
-
                 const Divider(height: 1, thickness: 1, color: AppColors.lightBorder),
-
-                // 2. Konten Utama Dashboard
                 Padding(
                   padding: EdgeInsets.symmetric(
                     horizontal: isDesktop ? 28.0 : 16.0,
@@ -187,22 +223,18 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      // Subheader Row: Deskripsi & System Status Badge
                       _buildSubHeader(context, data, slave),
-
                       const SizedBox(height: 22),
 
-                      // Baris 4 Sensor Cards
+                      // Baris 4 Sensor Aktual Firmware v2
                       _buildSensorCardsRow(context, data),
-
                       const SizedBox(height: 20),
 
-                      // Baris Status Perangkat & Water/Light Cards
-                      _buildMiddleSection(context, data),
-
+                      // Bagian Tengah: 3 Aktuator Aktual + Controller Status
+                      _buildMiddleSection(context, data, slave),
                       const SizedBox(height: 20),
 
-                      // Banner Hijau di Bagian Bawah
+                      // Banner Status Sistem / Safety Override
                       _buildSystemBanner(data),
                     ],
                   ),
@@ -215,7 +247,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  /// Header Dashboard dengan Jam & Tanggal
   Widget _buildHeader(
     BuildContext context,
     ChamberSlaveData slave,
@@ -236,7 +267,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              // Judul & Subtitle Dashboard
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -264,9 +294,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           decoration: BoxDecoration(
                             color: const Color(0xFFF1F5F9),
                             borderRadius: BorderRadius.circular(6),
-                            border: Border.all(
-                              color: const Color(0xFFE2E8F0),
-                            ),
+                            border: Border.all(color: const Color(0xFFE2E8F0)),
                           ),
                           child: Text(
                             slave.displayName,
@@ -291,8 +319,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 ),
               ),
               const SizedBox(width: 16),
-
-              // Aksi Kanan: Selector Chamber (Desktop) + Bell Notifikasi + Waktu & Tanggal
               Row(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.center,
@@ -338,7 +364,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  /// Sub-Header dengan Status Badge "NORMAL • AUTO", "OFFLINE", "UNKNOWN", atau "INACTIVE"
   Widget _buildSubHeader(
     BuildContext context,
     DashboardDataModel data,
@@ -355,17 +380,25 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final isMockMode =
         TelemetryService.isMockDataSource || widget.customData != null;
     if (isMockMode) {
-      if (data.systemState == 'NORMAL') {
-        badgeBg = AppColors.systemStatusGreen;
-        badgeLabelColor = const Color(0xFF86EFAC);
-      } else {
+      if (data.safetyOverride) {
+        badgeBg = const Color(0xFFDC2626);
+        badgeLabelColor = const Color(0xFFFECACA);
+      } else if (data.systemState == 'OFFLINE') {
         badgeBg = const Color(0xFF64748B);
         badgeLabelColor = const Color(0xFFCBD5E1);
+      } else {
+        badgeBg = AppColors.systemStatusGreen;
+        badgeLabelColor = const Color(0xFF86EFAC);
       }
       badgeStateText = '${data.systemState} • ${data.systemMode}';
     } else if (connStatus == 'online') {
-      badgeBg = AppColors.systemStatusGreen;
-      badgeLabelColor = const Color(0xFF86EFAC);
+      if (data.safetyOverride) {
+        badgeBg = const Color(0xFFDC2626);
+        badgeLabelColor = const Color(0xFFFECACA);
+      } else {
+        badgeBg = AppColors.systemStatusGreen;
+        badgeLabelColor = const Color(0xFF86EFAC);
+      }
       badgeStateText = '${data.systemState} • ${data.systemMode}';
     } else if (connStatus == 'unknown') {
       badgeBg = const Color(0xFFD97706);
@@ -396,6 +429,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
 
     final badgeWidget = Container(
+      key: const Key('dashboard_system_status_badge'),
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
       decoration: BoxDecoration(
         color: badgeBg,
@@ -450,140 +484,311 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
-  /// 4 Card Sensor di Baris Pertama
+  /// 4 Card Sensor Aktual Firmware v2:
+  /// Temperature (AHT20), Humidity (AHT20), Light (BH1750), Soil Moisture (V1.2)
   Widget _buildSensorCardsRow(BuildContext context, DashboardDataModel data) {
     final screenWidth = MediaQuery.of(context).size.width;
 
-    // Desktop lebar: 4 kolom berjajar
+    final cardTemp = CurrentSensorCard(
+      label: 'Temperature',
+      value: data.temperatureDisplay,
+      unit: '°C',
+      status: data.temperatureStatus,
+      icon: Icons.thermostat_outlined,
+      iconColor: AppColors.primary,
+    );
+
+    final cardHumidity = CurrentSensorCard(
+      label: 'Kelembapan',
+      value: data.humidityDisplay,
+      unit: '%RH',
+      status: data.humidityStatus,
+      icon: Icons.water_drop,
+      iconColor: const Color(0xFF0284C7),
+    );
+
+    final cardLight = CurrentSensorCard(
+      label: 'Cahaya',
+      value: data.lightLuxDisplay,
+      unit: 'lux',
+      status: data.lightStatus,
+      icon: Icons.light_mode_outlined,
+      iconColor: const Color(0xFFD97706),
+    );
+
+    final cardSoil = CurrentSensorCard(
+      label: 'Soil Moisture',
+      value: data.soilMoistureRawDisplay,
+      unit: 'ADC',
+      status: data.soilMoistureStatus,
+      icon: Icons.grass_outlined,
+      iconColor: const Color(0xFF15803D),
+    );
+
     if (screenWidth >= 1150) {
       return Row(
         children: [
-          Expanded(child: SensorMetricCard(metric: data.sensor1)),
+          Expanded(child: cardTemp),
           const SizedBox(width: 14),
-          Expanded(child: SensorMetricCard(metric: data.sensor2)),
+          Expanded(child: cardHumidity),
           const SizedBox(width: 14),
-          Expanded(child: SensorMetricCard(metric: data.roomAverage)),
+          Expanded(child: cardLight),
           const SizedBox(width: 14),
-          Expanded(
-            child: LightMetricCard(
-              lux: data.lightLux,
-              status: data.lightStatus,
-            ),
-          ),
+          Expanded(child: cardSoil),
         ],
       );
     }
 
-    // Tablet atau layar medium: 2x2 grid
     if (screenWidth >= 700) {
       return Column(
         children: [
           Row(
             children: [
-              Expanded(child: SensorMetricCard(metric: data.sensor1)),
+              Expanded(child: cardTemp),
               const SizedBox(width: 12),
-              Expanded(child: SensorMetricCard(metric: data.sensor2)),
+              Expanded(child: cardHumidity),
             ],
           ),
           const SizedBox(height: 12),
           Row(
             children: [
-              Expanded(child: SensorMetricCard(metric: data.roomAverage)),
+              Expanded(child: cardLight),
               const SizedBox(width: 12),
-              Expanded(
-                child: LightMetricCard(
-                  lux: data.lightLux,
-                  status: data.lightStatus,
-                ),
-              ),
+              Expanded(child: cardSoil),
             ],
           ),
         ],
       );
     }
 
-    // Mobile / layar kecil: single column stacked
     return Column(
       children: [
-        SensorMetricCard(metric: data.sensor1),
+        cardTemp,
         const SizedBox(height: 10),
-        SensorMetricCard(metric: data.sensor2),
+        cardHumidity,
         const SizedBox(height: 10),
-        SensorMetricCard(metric: data.roomAverage),
+        cardLight,
         const SizedBox(height: 10),
-        LightMetricCard(
-          lux: data.lightLux,
-          status: data.lightStatus,
-        ),
+        cardSoil,
       ],
     );
   }
 
-  /// Bagian Tengah: Status Perangkat (Kiri) & Water Level + Kondisi Cahaya (Kanan)
-  Widget _buildMiddleSection(BuildContext context, DashboardDataModel data) {
+  /// Bagian Tengah: Status Perangkat (3 Aktuator v2) & Controller Status Card
+  Widget _buildMiddleSection(
+    BuildContext context,
+    DashboardDataModel data,
+    ChamberSlaveData slave,
+  ) {
     final isDesktop = MediaQuery.of(context).size.width >= 1050;
+    final controllerCard = _buildControllerStatusCard(data, slave);
 
     if (isDesktop) {
       return Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Kiri: Status Perangkat (Lebar ~ 65%)
           Expanded(
             flex: 5,
             child: DeviceStatusCard(actuators: data.actuators),
           ),
           const SizedBox(width: 16),
-
-          // Kanan: Water Level & Kondisi Cahaya (Lebar ~ 35%)
           Expanded(
             flex: 2,
-            child: Column(
-              children: [
-                WaterLevelCard(
-                  percentage: data.waterLevelPercent,
-                  status: data.waterLevelStatus,
-                  subtitle: data.waterLevelSubtitle,
-                ),
-                const SizedBox(height: 14),
-                LightConditionCard(
-                  lux: data.lightLux,
-                  status: data.lightStatus,
-                  subtitle: data.lightConditionSubtitle,
-                ),
-              ],
-            ),
+            child: controllerCard,
           ),
         ],
       );
     }
 
-    // Tampilan Mobile/Tablet: Ditumpuk vertikal
     return Column(
       children: [
         DeviceStatusCard(actuators: data.actuators),
         const SizedBox(height: 14),
-        WaterLevelCard(
-          percentage: data.waterLevelPercent,
-          status: data.waterLevelStatus,
-          subtitle: data.waterLevelSubtitle,
+        controllerCard,
+      ],
+    );
+  }
+
+  Widget _buildControllerStatusCard(
+    DashboardDataModel data,
+    ChamberSlaveData slave,
+  ) {
+    final isMock = TelemetryService.isMockDataSource || widget.customData != null;
+    final connLabel = isMock
+        ? (data.systemState == 'OFFLINE' ? 'Offline' : 'Online')
+        : slave.statusLabel;
+
+    return Container(
+      key: const Key('dashboard_controller_status_card'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: AppRadius.borderMd,
+        border: Border.all(
+          color: data.safetyOverride
+              ? const Color(0xFFFCA5A5)
+              : AppColors.lightBorder,
+          width: 1.0,
         ),
-        const SizedBox(height: 14),
-        LightConditionCard(
-          lux: data.lightLux,
-          status: data.lightStatus,
-          subtitle: data.lightConditionSubtitle,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Row(
+            children: [
+              Icon(
+                Icons.memory_outlined,
+                size: 20,
+                color: AppColors.lightTextPrimary,
+              ),
+              SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Controller Status',
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 15.5,
+                    fontWeight: FontWeight.w700,
+                    color: AppColors.lightTextPrimary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          _buildControllerRow(
+            label: 'Mode',
+            value: data.systemMode,
+            valueKey: const Key('dashboard_controller_mode'),
+            isHighlight: data.systemMode == 'AUTO',
+          ),
+          const SizedBox(height: 10),
+          _buildControllerRow(
+            label: 'State',
+            value: data.controllerState,
+            valueKey: const Key('dashboard_controller_state'),
+            isWarning: data.controllerState == 'COOLING' ||
+                data.controllerState == 'DEHUMIDIFYING' ||
+                data.controllerState == 'HEATING' ||
+                data.controllerState == 'COOLDOWN',
+            isError: data.safetyOverride || data.controllerState == 'FAILSAFE',
+          ),
+          if (!data.physicalOutputsEnabled) ...[
+            const SizedBox(height: 10),
+            _buildControllerRow(
+              label: 'Outputs',
+              value: 'DRY-RUN (Disabled)',
+              valueKey: const Key('dashboard_dry_run_indicator'),
+              isWarning: true,
+            ),
+          ],
+          if ((data.mistCooldownRemainingSec ?? 0) > 0) ...[
+            const SizedBox(height: 10),
+            _buildControllerRow(
+              label: 'Mist Cooldown',
+              value: '${data.mistCooldownRemainingSec}s',
+              valueKey: const Key('dashboard_mist_cooldown_remaining'),
+              isWarning: true,
+            ),
+          ],
+          const SizedBox(height: 10),
+          _buildControllerRow(
+            label: 'Safety Override',
+            value: data.safetyOverride ? 'ACTIVE' : 'Normal',
+            valueKey: const Key('dashboard_safety_override'),
+            isError: data.safetyOverride,
+          ),
+          const SizedBox(height: 10),
+          _buildControllerRow(
+            label: 'Connection',
+            value: connLabel,
+            valueKey: const Key('dashboard_connection_status'),
+            isHighlight: connLabel.toLowerCase() == 'online',
+          ),
+          const SizedBox(height: 10),
+          _buildControllerRow(
+            label: 'Last Telemetry',
+            value: '${data.timeText} • ${data.dateText}',
+            valueKey: const Key('dashboard_last_telemetry'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildControllerRow({
+    required String label,
+    required String value,
+    Key? valueKey,
+    bool isHighlight = false,
+    bool isWarning = false,
+    bool isError = false,
+  }) {
+    final Color valColor = isError
+        ? const Color(0xFFDC2626)
+        : (isWarning
+            ? const Color(0xFFD97706)
+            : (isHighlight ? AppColors.primary : AppColors.lightTextPrimary));
+
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Flexible(
+          child: Text(
+            label,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w500,
+              color: AppColors.lightTextSecondary,
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(
+            value,
+            key: valueKey,
+            textAlign: TextAlign.right,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: valColor,
+            ),
+          ),
         ),
       ],
     );
   }
 
-  /// Banner Hijau / Status di Bagian Bawah
   Widget _buildSystemBanner(DashboardDataModel data) {
     if (data.systemState == 'OFFLINE') {
       return const SystemBannerCard(
         title: 'Chamber Tidak Terhubung',
         mode: 'Status: OFFLINE',
         description: 'Perangkat berada di luar jaringan. Periksa sambungan controller.',
+      );
+    }
+    if (!data.physicalOutputsEnabled) {
+      final reqDetail = data.requestedActuatorSummary != null
+          ? ' (${data.requestedActuatorSummary})'
+          : '';
+      return SystemBannerCard(
+        key: const Key('dashboard_dry_run_banner'),
+        title: 'DRY-RUN — PHYSICAL OUTPUTS DISABLED',
+        mode: 'State: ${data.controllerState}',
+        description:
+            'Output fisik ESP32 dinonaktifkan (Relay OFF, Fan 0%). Target memori controller tetap dievaluasi$reqDetail.',
+      );
+    }
+    if (data.safetyOverride) {
+      return SystemBannerCard(
+        title: 'Safety Override Aktif',
+        mode: 'State: ${data.controllerState}',
+        description:
+            'Proteksi lokal ESP32 sedang mengambil alih kontrol aktuator untuk menjaga keamanan chamber.',
       );
     }
     return SystemBannerCard(

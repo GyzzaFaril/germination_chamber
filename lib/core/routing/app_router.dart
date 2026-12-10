@@ -10,6 +10,7 @@ import '../../features/sensor/screens/sensor_screen.dart';
 import '../../features/setpoint/screens/setpoint_screen.dart';
 import '../../features/settings/screens/appearance_screen.dart';
 import '../../features/settings/screens/chambers_settings_screen.dart';
+import '../../features/settings/screens/connection_settings_screen.dart';
 import '../../features/settings/screens/date_time_screen.dart';
 import '../../features/settings/screens/language_screen.dart';
 import '../../features/settings/screens/settings_screen.dart';
@@ -110,6 +111,12 @@ class AppRouter {
             path: AppRoutes.settingsChambers,
             pageBuilder: (context, state) => const NoTransitionPage(
               child: ChambersSettingsScreen(),
+            ),
+          ),
+          GoRoute(
+            path: AppRoutes.settingsConnection,
+            pageBuilder: (context, state) => const NoTransitionPage(
+              child: ConnectionSettingsScreen(),
             ),
           ),
           GoRoute(

@@ -157,7 +157,7 @@ class LatestReadingsTableCard extends StatelessWidget {
                       ),
                       DataColumn(
                         label: Text(
-                          'Water Level (%)',
+                          'Soil Moisture (ADC)',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
@@ -208,7 +208,7 @@ class LatestReadingsTableCard extends StatelessWidget {
                           ),
                           DataCell(
                             Text(
-                              row.waterLevel,
+                              row.soilMoisture,
                               style: const TextStyle(
                                 fontSize: 13,
                                 color: AppColors.lightTextPrimary,

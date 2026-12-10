@@ -74,7 +74,9 @@ class DeviceStatusCard extends StatelessWidget {
                         Expanded(child: _buildActuatorItem(actuators[2])),
                       const SizedBox(width: 14),
                       if (actuators.length > 3)
-                        Expanded(child: _buildActuatorItem(actuators[3])),
+                        Expanded(child: _buildActuatorItem(actuators[3]))
+                      else
+                        const Spacer(),
                     ],
                   ),
                   if (actuators.length > 4) ...[
@@ -125,7 +127,9 @@ class DeviceStatusCard extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 12),
-          ] else if (actuator.name.toLowerCase().contains('lamp')) ...[
+          ] else if (actuator.name.toLowerCase().contains('lamp') ||
+              actuator.name.toLowerCase().contains('led') ||
+              actuator.name.toLowerCase().contains('heater')) ...[
             Container(
               padding: const EdgeInsets.all(8),
               decoration: BoxDecoration(
@@ -195,7 +199,8 @@ class DeviceStatusCard extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 13,
                   fontWeight: FontWeight.w700,
-                  color: actuator.stateText == 'OFF'
+                  color: (actuator.stateText == 'OFF' ||
+                          actuator.stateText == 'N/A')
                       ? const Color(0xFF64748B)
                       : AppColors.primary,
                 ),
@@ -203,6 +208,7 @@ class DeviceStatusCard extends StatelessWidget {
               const SizedBox(height: 2),
               Text(
                 actuator.modeText,
+                key: Key('dashboard_actuator_mode_${actuator.name.toLowerCase().replaceAll(' ', '_')}'),
                 style: const TextStyle(
                   fontSize: 10,
                   fontWeight: FontWeight.w500,

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import '../../../core/network/rest_screen_poller.dart';
 import '../../../core/responsive/responsive_context.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
@@ -7,13 +8,13 @@ import '../../device_control/models/device_mode.dart';
 import '../../device_control/widgets/device_fan_painter.dart';
 import '../../device_control/services/device_control_controller.dart';
 import '../../device_control/widgets/device_control_card.dart';
+import '../../device_control/widgets/device_notice_card.dart';
 import '../../device_control/widgets/operating_mode_selector.dart';
-import '../../device_control/widgets/water_level_control_card.dart';
 import '../../devices/services/device_controller.dart';
 import '../../devices/widgets/device_selector.dart';
-import '../../sensor/services/telemetry_service.dart';
 import '../../notifications/widgets/notification_bell_button.dart';
 import '../../setpoint/models/setpoint_data.dart';
+import '../../setpoint/models/setpoint_v2_validator.dart';
 import '../../setpoint/services/setpoint_api_service.dart';
 import '../../setpoint/services/setpoint_protection.dart';
 import '../../setpoint/widgets/automatic_logic_card.dart';
@@ -22,8 +23,9 @@ import '../../setpoint/widgets/setpoint_card.dart';
 import '../../setpoint/widgets/setpoint_stepper_row.dart';
 import '../../setpoint/widgets/ventilation_defaults_card.dart';
 
-/// Screen gabungan "Control & Setpoint" yang menyatukan konfigurasi Environmental Setpoint
-/// dan operasional Device Control dalam satu konteks aktif selectedDevice.
+/// Screen gabungan "Control & Setpoint" (Firmware v2) yang menyatukan konfigurasi
+/// Environmental Setpoint v2 dan operasional 3 aktuator aktual (LED Heater,
+/// Mist Maker, Shared Fan PWM) dalam satu konteks aktif selectedDevice.
 class ControlSetpointScreen extends StatefulWidget {
   final SetpointApiService? setpointApiService;
 
@@ -35,68 +37,20 @@ class ControlSetpointScreen extends StatefulWidget {
 
 class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
   late final SetpointApiService _apiService;
+  RestScreenPoller? _poller;
+  int _pollCycleCount = 0;
 
   // Saved State & Draft State untuk Setpoint
   late SetpointData _savedState;
   late SetpointData _draftState;
 
-  // Status loading dan error untuk integrasi API Setpoint
+  // Status loading, saving, error API, dan validasi input Setpoint
   bool _isLoadingSetpoints = false;
   bool _isSavingSetpoints = false;
   String? _setpointErrorMessage;
+  Map<String, String> _validationErrors = const {};
 
-  // Saved defaults untuk kartu informasi mode AUTO ventilasi
-  late int _savedIntakeDefault;
-  late int _savedExhaustDefault;
-  late int _savedBlowerDelaySeconds;
-
-  // Mengecek apakah terdapat perbedaan antara draft state dengan saved state
-  bool get hasUnsavedChanges => _draftState != _savedState;
-
-  // Menghitung jumlah parameter yang telah diubah
-  int get modifiedParametersCount {
-    int count = 0;
-    if ((_draftState.tempSetpoint - _savedState.tempSetpoint).abs() >= 0.05) count++;
-    if ((_draftState.tempUpper - _savedState.tempUpper).abs() >= 0.05) count++;
-    if ((_draftState.tempLower - _savedState.tempLower).abs() >= 0.05) count++;
-    if (_draftState.humiditySetpoint != _savedState.humiditySetpoint) count++;
-    if (_draftState.humidityUpper != _savedState.humidityUpper) count++;
-    if (_draftState.humidityLower != _savedState.humidityLower) count++;
-    if (_draftState.lightSetpoint != _savedState.lightSetpoint) count++;
-    if (_draftState.lightUpper != _savedState.lightUpper) count++;
-    if (_draftState.lightLower != _savedState.lightLower) count++;
-    if (_draftState.intakeFanSpeed != _savedState.intakeFanSpeed) count++;
-    if (_draftState.exhaustFanSpeed != _savedState.exhaustFanSpeed) count++;
-    if (_draftState.blowerDelay != _savedState.blowerDelay) count++;
-    if (_draftState.mistOff != _savedState.mistOff) count++;
-    return count;
-  }
-
-  // Deteksi card yang dimodifikasi
-  bool get isTempModified =>
-      (_draftState.tempSetpoint - _savedState.tempSetpoint).abs() >= 0.05 ||
-      (_draftState.tempUpper - _savedState.tempUpper).abs() >= 0.05 ||
-      (_draftState.tempLower - _savedState.tempLower).abs() >= 0.05;
-
-  bool get isHumidityModified =>
-      _draftState.humiditySetpoint != _savedState.humiditySetpoint ||
-      _draftState.humidityUpper != _savedState.humidityUpper ||
-      _draftState.humidityLower != _savedState.humidityLower;
-
-  bool get isLightModified =>
-      _draftState.lightSetpoint != _savedState.lightSetpoint ||
-      _draftState.lightUpper != _savedState.lightUpper ||
-      _draftState.lightLower != _savedState.lightLower;
-
-  bool get isVentilasiModified =>
-      _draftState.intakeFanSpeed != _savedState.intakeFanSpeed ||
-      _draftState.exhaustFanSpeed != _savedState.exhaustFanSpeed;
-
-  bool get isLainnyaModified =>
-      _draftState.blowerDelay != _savedState.blowerDelay ||
-      _draftState.mistOff != _savedState.mistOff;
-
-  // Persistent TextEditingControllers
+  // Persistent TextEditingControllers (10 parameter Firmware v2)
   late final TextEditingController _tempSetpointController;
   late final TextEditingController _tempUpperController;
   late final TextEditingController _tempLowerController;
@@ -105,15 +59,11 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
   late final TextEditingController _humidityUpperController;
   late final TextEditingController _humidityLowerController;
 
-  late final TextEditingController _lightSetpointController;
-  late final TextEditingController _lightUpperController;
-  late final TextEditingController _lightLowerController;
+  late final TextEditingController _fanVentilationSpeedController;
+  late final TextEditingController _fanCoolingSpeedController;
 
-  late final TextEditingController _intakeController;
-  late final TextEditingController _exhaustController;
-
-  late final TextEditingController _delayBlowerController;
-  late final TextEditingController _mistOffController;
+  late final TextEditingController _mistMaxOnController;
+  late final TextEditingController _mistCooldownController;
 
   // Persistent FocusNodes
   late final FocusNode _tempSetpointFocus;
@@ -124,18 +74,60 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
   late final FocusNode _humidityUpperFocus;
   late final FocusNode _humidityLowerFocus;
 
-  late final FocusNode _lightSetpointFocus;
-  late final FocusNode _lightUpperFocus;
-  late final FocusNode _lightLowerFocus;
+  late final FocusNode _fanVentilationSpeedFocus;
+  late final FocusNode _fanCoolingSpeedFocus;
 
-  late final FocusNode _intakeFocus;
-  late final FocusNode _exhaustFocus;
+  late final FocusNode _mistMaxOnFocus;
+  late final FocusNode _mistCooldownFocus;
 
-  late final FocusNode _delayBlowerFocus;
-  late final FocusNode _mistOffFocus;
+  double _round1(double value) => SetpointV2Validator.round1(value);
 
-  // Helper pembulatan 1 desimal untuk float
-  double _round1(double value) => (value * 10).round() / 10.0;
+  bool get hasValidationErrors => _validationErrors.isNotEmpty;
+
+  bool get hasUnsavedChanges => _draftState != _savedState || hasValidationErrors;
+
+  int get modifiedParametersCount {
+    int count = 0;
+    if ((_draftState.tempSetpoint - _savedState.tempSetpoint).abs() >= 0.05) count++;
+    if ((_draftState.tempUpper - _savedState.tempUpper).abs() >= 0.05) count++;
+    if ((_draftState.tempLower - _savedState.tempLower).abs() >= 0.05) count++;
+    if (_draftState.humiditySetpoint != _savedState.humiditySetpoint) count++;
+    if (_draftState.humidityUpper != _savedState.humidityUpper) count++;
+    if (_draftState.humidityLower != _savedState.humidityLower) count++;
+    if (_draftState.fanVentilationSpeed != _savedState.fanVentilationSpeed) count++;
+    if (_draftState.fanCoolingSpeed != _savedState.fanCoolingSpeed) count++;
+    if (_draftState.maxOnDurationSeconds != _savedState.maxOnDurationSeconds) count++;
+    if (_draftState.cooldownSeconds != _savedState.cooldownSeconds) count++;
+    return count;
+  }
+
+  bool get isTempModified =>
+      (_draftState.tempSetpoint - _savedState.tempSetpoint).abs() >= 0.05 ||
+      (_draftState.tempUpper - _savedState.tempUpper).abs() >= 0.05 ||
+      (_draftState.tempLower - _savedState.tempLower).abs() >= 0.05 ||
+      _validationErrors.containsKey('tempSetpoint') ||
+      _validationErrors.containsKey('tempUpper') ||
+      _validationErrors.containsKey('tempLower');
+
+  bool get isHumidityModified =>
+      _draftState.humiditySetpoint != _savedState.humiditySetpoint ||
+      _draftState.humidityUpper != _savedState.humidityUpper ||
+      _draftState.humidityLower != _savedState.humidityLower ||
+      _validationErrors.containsKey('humiditySetpoint') ||
+      _validationErrors.containsKey('humidityUpper') ||
+      _validationErrors.containsKey('humidityLower');
+
+  bool get isVentilasiModified =>
+      _draftState.fanVentilationSpeed != _savedState.fanVentilationSpeed ||
+      _draftState.fanCoolingSpeed != _savedState.fanCoolingSpeed ||
+      _validationErrors.containsKey('fanVentilationSpeed') ||
+      _validationErrors.containsKey('fanCoolingSpeed');
+
+  bool get isMistSafetyModified =>
+      _draftState.maxOnDurationSeconds != _savedState.maxOnDurationSeconds ||
+      _draftState.cooldownSeconds != _savedState.cooldownSeconds ||
+      _validationErrors.containsKey('maxOnDurationSeconds') ||
+      _validationErrors.containsKey('cooldownSeconds');
 
   @override
   void initState() {
@@ -146,20 +138,14 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
     _savedState = SetpointProtection.getCacheForSlave(currentKey);
     _draftState = _savedState;
 
-    _savedIntakeDefault = _savedState.intakeFanSpeed;
-    _savedExhaustDefault = _savedState.exhaustFanSpeed;
-    _savedBlowerDelaySeconds = _savedState.blowerDelay;
-
     _initControllersAndFocus();
 
-    // Daftarkan callback ke SetpointProtection untuk Navigation Guard
     SetpointProtection.register(
       hasUnsavedChanges: () => hasUnsavedChanges,
       onDiscard: _discardChanges,
       onSave: _saveChangesSilently,
     );
 
-    // Sinkronisasi saat device aktif atau state kontrol berubah
     DeviceController.instance.addListener(_handleDeviceChanged);
     DeviceControlController.instance.addListener(_handleControlStateChanged);
 
@@ -167,6 +153,35 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
       _loadActuators();
       _fetchServerSetpoints(currentKey);
     });
+
+    _poller = RestScreenPoller(
+      interval: const Duration(seconds: 5),
+      isEnabled: () =>
+          mounted &&
+          (widget.setpointApiService != null ||
+              DeviceControlController.instance.apiService != null),
+      onPoll: _pollControlAndSetpoint,
+    )..start();
+  }
+
+  Future<void> _pollControlAndSetpoint() async {
+    if (!mounted) return;
+    _pollCycleCount++;
+    final slaveKey = DeviceController.instance.selectedSlaveKey;
+
+    if (DeviceControlController.instance.apiService != null) {
+      await DeviceControlController.instance
+          .fetchActuators(slaveKey, silent: true);
+    }
+    if (!mounted) return;
+
+    // Sinkronkan setpoint setiap 10 detik HANYA bila operator tidak sedang mengedit draft yang belum disimpan
+    if (_pollCycleCount % 2 == 0 &&
+        !hasUnsavedChanges &&
+        !_isSavingSetpoints &&
+        !_isLoadingSetpoints) {
+      await _fetchServerSetpoints(slaveKey, silent: true);
+    }
   }
 
   void _loadActuators() {
@@ -174,41 +189,45 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
     DeviceControlController.instance.fetchActuators(slaveKey);
   }
 
-  /// Mengambil setpoint dari REST API backend
-  Future<void> _fetchServerSetpoints(String slaveKey) async {
+  Future<void> _fetchServerSetpoints(
+    String slaveKey, {
+    bool silent = false,
+  }) async {
     if (!mounted) return;
-    setState(() {
-      _isLoadingSetpoints = true;
-      _setpointErrorMessage = null;
-    });
+    if (!silent) {
+      setState(() {
+        _isLoadingSetpoints = true;
+        _setpointErrorMessage = null;
+      });
+    }
 
     final result = await _apiService.fetchSetpoints(slaveKey);
 
     if (!mounted) return;
-
-    if (slaveKey != DeviceController.instance.selectedSlaveKey) {
-      return;
-    }
+    if (slaveKey != DeviceController.instance.selectedSlaveKey) return;
+    if (silent && hasUnsavedChanges) return;
 
     result.when(
       success: (data) {
         setState(() {
           _isLoadingSetpoints = false;
-          _setpointErrorMessage = null;
+          if (!silent) {
+            _setpointErrorMessage = null;
+          }
           _savedState = data;
           _draftState = data;
+          _validationErrors = const {};
           SetpointProtection.updateCacheForSlave(slaveKey, data);
-          _savedIntakeDefault = data.intakeFanSpeed;
-          _savedExhaustDefault = data.exhaustFanSpeed;
-          _savedBlowerDelaySeconds = data.blowerDelay;
           _updateControllersFromState();
         });
       },
       failure: (message, statusCode) {
-        setState(() {
-          _isLoadingSetpoints = false;
-          _setpointErrorMessage = message;
-        });
+        if (!silent) {
+          setState(() {
+            _isLoadingSetpoints = false;
+            _setpointErrorMessage = message;
+          });
+        }
       },
     );
   }
@@ -220,13 +239,10 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
     setState(() {
       _savedState = SetpointProtection.getCacheForSlave(newKey);
       _draftState = _savedState;
-      _savedIntakeDefault = _savedState.intakeFanSpeed;
-      _savedExhaustDefault = _savedState.exhaustFanSpeed;
-      _savedBlowerDelaySeconds = _savedState.blowerDelay;
+      _validationErrors = const {};
       _setpointErrorMessage = null;
       _updateControllersFromState();
     });
-
     _fetchServerSetpoints(newKey);
   }
 
@@ -236,25 +252,19 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
   }
 
   void _updateControllersFromState() {
-    _tempSetpointController.text =
-        _draftState.tempSetpoint.toStringAsFixed(1);
+    _tempSetpointController.text = _draftState.tempSetpoint.toStringAsFixed(1);
     _tempUpperController.text = _draftState.tempUpper.toStringAsFixed(1);
     _tempLowerController.text = _draftState.tempLower.toStringAsFixed(1);
 
-    _humiditySetpointController.text =
-        _draftState.humiditySetpoint.toString();
+    _humiditySetpointController.text = _draftState.humiditySetpoint.toString();
     _humidityUpperController.text = _draftState.humidityUpper.toString();
     _humidityLowerController.text = _draftState.humidityLower.toString();
 
-    _lightSetpointController.text = _draftState.lightSetpoint.toString();
-    _lightUpperController.text = _draftState.lightUpper.toString();
-    _lightLowerController.text = _draftState.lightLower.toString();
+    _fanVentilationSpeedController.text = _draftState.fanVentilationSpeed.toString();
+    _fanCoolingSpeedController.text = _draftState.fanCoolingSpeed.toString();
 
-    _intakeController.text = _draftState.intakeFanSpeed.toString();
-    _exhaustController.text = _draftState.exhaustFanSpeed.toString();
-
-    _delayBlowerController.text = _draftState.blowerDelay.toString();
-    _mistOffController.text = _draftState.mistOff.toString();
+    _mistMaxOnController.text = _draftState.maxOnDurationSeconds.toString();
+    _mistCooldownController.text = _draftState.cooldownSeconds.toString();
   }
 
   void _initControllersAndFocus() {
@@ -272,22 +282,15 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
     _humidityLowerController =
         TextEditingController(text: _draftState.humidityLower.toString());
 
-    _lightSetpointController =
-        TextEditingController(text: _draftState.lightSetpoint.toString());
-    _lightUpperController =
-        TextEditingController(text: _draftState.lightUpper.toString());
-    _lightLowerController =
-        TextEditingController(text: _draftState.lightLower.toString());
+    _fanVentilationSpeedController =
+        TextEditingController(text: _draftState.fanVentilationSpeed.toString());
+    _fanCoolingSpeedController =
+        TextEditingController(text: _draftState.fanCoolingSpeed.toString());
 
-    _intakeController =
-        TextEditingController(text: _draftState.intakeFanSpeed.toString());
-    _exhaustController =
-        TextEditingController(text: _draftState.exhaustFanSpeed.toString());
-
-    _delayBlowerController =
-        TextEditingController(text: _draftState.blowerDelay.toString());
-    _mistOffController =
-        TextEditingController(text: _draftState.mistOff.toString());
+    _mistMaxOnController =
+        TextEditingController(text: _draftState.maxOnDurationSeconds.toString());
+    _mistCooldownController =
+        TextEditingController(text: _draftState.cooldownSeconds.toString());
 
     _tempSetpointFocus = FocusNode();
     _tempUpperFocus = FocusNode();
@@ -297,96 +300,32 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
     _humidityUpperFocus = FocusNode();
     _humidityLowerFocus = FocusNode();
 
-    _lightSetpointFocus = FocusNode();
-    _lightUpperFocus = FocusNode();
-    _lightLowerFocus = FocusNode();
+    _fanVentilationSpeedFocus = FocusNode();
+    _fanCoolingSpeedFocus = FocusNode();
 
-    _intakeFocus = FocusNode();
-    _exhaustFocus = FocusNode();
+    _mistMaxOnFocus = FocusNode();
+    _mistCooldownFocus = FocusNode();
 
-    _delayBlowerFocus = FocusNode();
-    _mistOffFocus = FocusNode();
+    _attachFocusListener(_tempSetpointFocus, _tempSetpointController);
+    _attachFocusListener(_tempUpperFocus, _tempUpperController);
+    _attachFocusListener(_tempLowerFocus, _tempLowerController);
 
-    // Attach focus loss listeners to commit pending edits
-    _attachFocusListener(
-      _tempSetpointFocus,
-      _tempSetpointController,
-      () => _commitTempSetpoint(_tempSetpointController.text),
-    );
-    _attachFocusListener(
-      _tempUpperFocus,
-      _tempUpperController,
-      () => _commitTempUpper(_tempUpperController.text),
-    );
-    _attachFocusListener(
-      _tempLowerFocus,
-      _tempLowerController,
-      () => _commitTempLower(_tempLowerController.text),
-    );
+    _attachFocusListener(_humiditySetpointFocus, _humiditySetpointController);
+    _attachFocusListener(_humidityUpperFocus, _humidityUpperController);
+    _attachFocusListener(_humidityLowerFocus, _humidityLowerController);
 
     _attachFocusListener(
-      _humiditySetpointFocus,
-      _humiditySetpointController,
-      () => _commitHumiditySetpoint(_humiditySetpointController.text),
-    );
-    _attachFocusListener(
-      _humidityUpperFocus,
-      _humidityUpperController,
-      () => _commitHumidityUpper(_humidityUpperController.text),
-    );
-    _attachFocusListener(
-      _humidityLowerFocus,
-      _humidityLowerController,
-      () => _commitHumidityLower(_humidityLowerController.text),
-    );
+        _fanVentilationSpeedFocus, _fanVentilationSpeedController);
+    _attachFocusListener(_fanCoolingSpeedFocus, _fanCoolingSpeedController);
 
-    _attachFocusListener(
-      _lightSetpointFocus,
-      _lightSetpointController,
-      () => _commitLightSetpoint(_lightSetpointController.text),
-    );
-    _attachFocusListener(
-      _lightUpperFocus,
-      _lightUpperController,
-      () => _commitLightUpper(_lightUpperController.text),
-    );
-    _attachFocusListener(
-      _lightLowerFocus,
-      _lightLowerController,
-      () => _commitLightLower(_lightLowerController.text),
-    );
-
-    _attachFocusListener(
-      _intakeFocus,
-      _intakeController,
-      () => _commitIntakeFan(_intakeController.text),
-    );
-    _attachFocusListener(
-      _exhaustFocus,
-      _exhaustController,
-      () => _commitExhaustFan(_exhaustController.text),
-    );
-
-    _attachFocusListener(
-      _delayBlowerFocus,
-      _delayBlowerController,
-      () => _commitDelayBlower(_delayBlowerController.text),
-    );
-    _attachFocusListener(
-      _mistOffFocus,
-      _mistOffController,
-      () => _commitMistOff(_mistOffController.text),
-    );
+    _attachFocusListener(_mistMaxOnFocus, _mistMaxOnController);
+    _attachFocusListener(_mistCooldownFocus, _mistCooldownController);
   }
 
-  void _attachFocusListener(
-    FocusNode node,
-    TextEditingController controller,
-    VoidCallback onCommit,
-  ) {
+  void _attachFocusListener(FocusNode node, TextEditingController controller) {
     node.addListener(() {
       if (!node.hasFocus) {
-        onCommit();
+        _validateAndSyncFromInputs(formatValidFields: true);
       } else {
         controller.selection = TextSelection(
           baseOffset: 0,
@@ -398,6 +337,7 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
 
   @override
   void dispose() {
+    _poller?.dispose();
     SetpointProtection.unregister();
     DeviceController.instance.removeListener(_handleDeviceChanged);
     DeviceControlController.instance.removeListener(_handleControlStateChanged);
@@ -410,15 +350,11 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
     _humidityUpperController.dispose();
     _humidityLowerController.dispose();
 
-    _lightSetpointController.dispose();
-    _lightUpperController.dispose();
-    _lightLowerController.dispose();
+    _fanVentilationSpeedController.dispose();
+    _fanCoolingSpeedController.dispose();
 
-    _intakeController.dispose();
-    _exhaustController.dispose();
-
-    _delayBlowerController.dispose();
-    _mistOffController.dispose();
+    _mistMaxOnController.dispose();
+    _mistCooldownController.dispose();
 
     _tempSetpointFocus.dispose();
     _tempUpperFocus.dispose();
@@ -428,493 +364,234 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
     _humidityUpperFocus.dispose();
     _humidityLowerFocus.dispose();
 
-    _lightSetpointFocus.dispose();
-    _lightUpperFocus.dispose();
-    _lightLowerFocus.dispose();
+    _fanVentilationSpeedFocus.dispose();
+    _fanCoolingSpeedFocus.dispose();
 
-    _intakeFocus.dispose();
-    _exhaustFocus.dispose();
-
-    _delayBlowerFocus.dispose();
-    _mistOffFocus.dispose();
+    _mistMaxOnFocus.dispose();
+    _mistCooldownFocus.dispose();
 
     super.dispose();
   }
 
-  // --- Handlers: Keyboard Commit & Clamping ---
+  /// Validates all 10 raw text fields WITHOUT silently clamping invalid values.
+  SetpointValidationResult _validateAndSyncFromInputs({
+    bool formatValidFields = false,
+  }) {
+    final result = SetpointV2Validator.validateRaw(
+      tempSetpointRaw: _tempSetpointController.text,
+      tempLowerRaw: _tempLowerController.text,
+      tempUpperRaw: _tempUpperController.text,
+      humiditySetpointRaw: _humiditySetpointController.text,
+      humidityLowerRaw: _humidityLowerController.text,
+      humidityUpperRaw: _humidityUpperController.text,
+      fanVentilationSpeedRaw: _fanVentilationSpeedController.text,
+      fanCoolingSpeedRaw: _fanCoolingSpeedController.text,
+      maxOnDurationSecondsRaw: _mistMaxOnController.text,
+      cooldownSecondsRaw: _mistCooldownController.text,
+    );
 
-  void _commitTempSetpoint(String raw) {
-    final parsed = double.tryParse(raw.replaceAll(',', '.'));
-    if (parsed == null) {
-      _tempSetpointController.text = _draftState.tempSetpoint.toStringAsFixed(1);
-      return;
-    }
-    final clamped = _round1(parsed.clamp(_draftState.tempLower, _draftState.tempUpper));
     setState(() {
-      _draftState = _draftState.copyWith(tempSetpoint: clamped);
+      _validationErrors = result.fieldErrors;
+      _draftState = _draftState.copyWith(
+        tempSetpoint: !result.fieldErrors.containsKey('tempSetpoint') &&
+                result.tempSetpoint != null
+            ? result.tempSetpoint
+            : _draftState.tempSetpoint,
+        tempLower: !result.fieldErrors.containsKey('tempLower') &&
+                result.tempLower != null
+            ? result.tempLower
+            : _draftState.tempLower,
+        tempUpper: !result.fieldErrors.containsKey('tempUpper') &&
+                result.tempUpper != null
+            ? result.tempUpper
+            : _draftState.tempUpper,
+        humiditySetpoint: !result.fieldErrors.containsKey('humiditySetpoint') &&
+                result.humiditySetpoint != null
+            ? result.humiditySetpoint
+            : _draftState.humiditySetpoint,
+        humidityLower: !result.fieldErrors.containsKey('humidityLower') &&
+                result.humidityLower != null
+            ? result.humidityLower
+            : _draftState.humidityLower,
+        humidityUpper: !result.fieldErrors.containsKey('humidityUpper') &&
+                result.humidityUpper != null
+            ? result.humidityUpper
+            : _draftState.humidityUpper,
+        fanVentilationSpeed:
+            !result.fieldErrors.containsKey('fanVentilationSpeed') &&
+                    result.fanVentilationSpeed != null
+                ? result.fanVentilationSpeed
+                : _draftState.fanVentilationSpeed,
+        fanCoolingSpeed: !result.fieldErrors.containsKey('fanCoolingSpeed') &&
+                result.fanCoolingSpeed != null
+            ? result.fanCoolingSpeed
+            : _draftState.fanCoolingSpeed,
+        maxOnDurationSeconds:
+            !result.fieldErrors.containsKey('maxOnDurationSeconds') &&
+                    result.maxOnDurationSeconds != null
+                ? result.maxOnDurationSeconds
+                : _draftState.maxOnDurationSeconds,
+        cooldownSeconds: !result.fieldErrors.containsKey('cooldownSeconds') &&
+                result.cooldownSeconds != null
+            ? result.cooldownSeconds
+            : _draftState.cooldownSeconds,
+      );
     });
-    _tempSetpointController.text = _draftState.tempSetpoint.toStringAsFixed(1);
+
+    if (formatValidFields && result.isValid) {
+      _updateControllersFromState();
+    }
+
+    return result;
   }
 
-  void _commitTempUpper(String raw) {
-    final parsed = double.tryParse(raw.replaceAll(',', '.'));
-    if (parsed == null) {
-      _tempUpperController.text = _draftState.tempUpper.toStringAsFixed(1);
-      return;
-    }
-    final clamped = _round1(parsed.clamp(_draftState.tempSetpoint, 50.0));
-    setState(() {
-      _draftState = _draftState.copyWith(tempUpper: clamped);
-    });
-    _tempUpperController.text = _draftState.tempUpper.toStringAsFixed(1);
-  }
+  // --- Stepper Handlers ---
 
-  void _commitTempLower(String raw) {
-    final parsed = double.tryParse(raw.replaceAll(',', '.'));
-    if (parsed == null) {
-      _tempLowerController.text = _draftState.tempLower.toStringAsFixed(1);
-      return;
-    }
-    final clamped = _round1(parsed.clamp(0.0, _draftState.tempSetpoint));
+  void _applyStepperUpdate(SetpointData nextState) {
     setState(() {
-      _draftState = _draftState.copyWith(tempLower: clamped);
+      _draftState = nextState;
+      _updateControllersFromState();
+      _validationErrors = const {};
     });
-    _tempLowerController.text = _draftState.tempLower.toStringAsFixed(1);
   }
-
-  void _commitHumiditySetpoint(String raw) {
-    final parsed = int.tryParse(raw);
-    if (parsed == null) {
-      _humiditySetpointController.text = _draftState.humiditySetpoint.toString();
-      return;
-    }
-    final clamped = parsed.clamp(_draftState.humidityLower, _draftState.humidityUpper);
-    setState(() {
-      _draftState = _draftState.copyWith(humiditySetpoint: clamped);
-    });
-    _humiditySetpointController.text = _draftState.humiditySetpoint.toString();
-  }
-
-  void _commitHumidityUpper(String raw) {
-    final parsed = int.tryParse(raw);
-    if (parsed == null) {
-      _humidityUpperController.text = _draftState.humidityUpper.toString();
-      return;
-    }
-    final clamped = parsed.clamp(_draftState.humiditySetpoint, 100);
-    setState(() {
-      _draftState = _draftState.copyWith(humidityUpper: clamped);
-    });
-    _humidityUpperController.text = _draftState.humidityUpper.toString();
-  }
-
-  void _commitHumidityLower(String raw) {
-    final parsed = int.tryParse(raw);
-    if (parsed == null) {
-      _humidityLowerController.text = _draftState.humidityLower.toString();
-      return;
-    }
-    final clamped = parsed.clamp(0, _draftState.humiditySetpoint);
-    setState(() {
-      _draftState = _draftState.copyWith(humidityLower: clamped);
-    });
-    _humidityLowerController.text = _draftState.humidityLower.toString();
-  }
-
-  void _commitLightSetpoint(String raw) {
-    final parsed = int.tryParse(raw);
-    if (parsed == null) {
-      _lightSetpointController.text = _draftState.lightSetpoint.toString();
-      return;
-    }
-    final clamped = parsed.clamp(_draftState.lightLower, _draftState.lightUpper);
-    setState(() {
-      _draftState = _draftState.copyWith(lightSetpoint: clamped);
-    });
-    _lightSetpointController.text = _draftState.lightSetpoint.toString();
-  }
-
-  void _commitLightUpper(String raw) {
-    final parsed = int.tryParse(raw);
-    if (parsed == null) {
-      _lightUpperController.text = _draftState.lightUpper.toString();
-      return;
-    }
-    final clamped = parsed.clamp(_draftState.lightSetpoint, 20000);
-    setState(() {
-      _draftState = _draftState.copyWith(lightUpper: clamped);
-    });
-    _lightUpperController.text = _draftState.lightUpper.toString();
-  }
-
-  void _commitLightLower(String raw) {
-    final parsed = int.tryParse(raw);
-    if (parsed == null) {
-      _lightLowerController.text = _draftState.lightLower.toString();
-      return;
-    }
-    final clamped = parsed.clamp(0, _draftState.lightSetpoint);
-    setState(() {
-      _draftState = _draftState.copyWith(lightLower: clamped);
-    });
-    _lightLowerController.text = _draftState.lightLower.toString();
-  }
-
-  void _commitIntakeFan(String raw) {
-    final parsed = int.tryParse(raw);
-    if (parsed == null) {
-      _intakeController.text = _draftState.intakeFanSpeed.toString();
-      return;
-    }
-    final clamped = parsed.clamp(0, 100);
-    setState(() {
-      _draftState = _draftState.copyWith(intakeFanSpeed: clamped);
-    });
-    _intakeController.text = _draftState.intakeFanSpeed.toString();
-  }
-
-  void _commitExhaustFan(String raw) {
-    final parsed = int.tryParse(raw);
-    if (parsed == null) {
-      _exhaustController.text = _draftState.exhaustFanSpeed.toString();
-      return;
-    }
-    final clamped = parsed.clamp(0, 100);
-    setState(() {
-      _draftState = _draftState.copyWith(exhaustFanSpeed: clamped);
-    });
-    _exhaustController.text = _draftState.exhaustFanSpeed.toString();
-  }
-
-  void _commitDelayBlower(String raw) {
-    final parsed = int.tryParse(raw);
-    if (parsed == null) {
-      _delayBlowerController.text = _draftState.blowerDelay.toString();
-      return;
-    }
-    final clamped = parsed.clamp(0, 3600);
-    setState(() {
-      _draftState = _draftState.copyWith(blowerDelay: clamped);
-    });
-    _delayBlowerController.text = _draftState.blowerDelay.toString();
-  }
-
-  void _commitMistOff(String raw) {
-    final parsed = int.tryParse(raw);
-    if (parsed == null) {
-      _mistOffController.text = _draftState.mistOff.toString();
-      return;
-    }
-    final clamped = parsed.clamp(0, 100);
-    setState(() {
-      _draftState = _draftState.copyWith(mistOff: clamped);
-    });
-    _mistOffController.text = _draftState.mistOff.toString();
-  }
-
-  // --- Handlers: Stepper Button Increments / Decrements ---
 
   void _decreaseTempSetpoint() {
-    if (_round1(_draftState.tempSetpoint - 0.1) >= _draftState.tempLower) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          tempSetpoint: _round1(_draftState.tempSetpoint - 0.1),
-        );
-        _tempSetpointController.text =
-            _draftState.tempSetpoint.toStringAsFixed(1);
-      });
+    final next = _round1(_draftState.tempSetpoint - 0.1);
+    if (next >= _draftState.tempLower) {
+      _applyStepperUpdate(_draftState.copyWith(tempSetpoint: next));
     }
   }
 
   void _increaseTempSetpoint() {
-    if (_round1(_draftState.tempSetpoint + 0.1) <= _draftState.tempUpper) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          tempSetpoint: _round1(_draftState.tempSetpoint + 0.1),
-        );
-        _tempSetpointController.text =
-            _draftState.tempSetpoint.toStringAsFixed(1);
-      });
+    final next = _round1(_draftState.tempSetpoint + 0.1);
+    if (next <= _draftState.tempUpper) {
+      _applyStepperUpdate(_draftState.copyWith(tempSetpoint: next));
     }
   }
 
   void _decreaseTempUpper() {
-    if (_round1(_draftState.tempUpper - 0.1) >= _draftState.tempSetpoint) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          tempUpper: _round1(_draftState.tempUpper - 0.1),
-        );
-        _tempUpperController.text =
-            _draftState.tempUpper.toStringAsFixed(1);
-      });
+    final next = _round1(_draftState.tempUpper - 0.1);
+    if (next >= _draftState.tempSetpoint) {
+      _applyStepperUpdate(_draftState.copyWith(tempUpper: next));
     }
   }
 
   void _increaseTempUpper() {
-    if (_round1(_draftState.tempUpper + 0.1) <= 50.0) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          tempUpper: _round1(_draftState.tempUpper + 0.1),
-        );
-        _tempUpperController.text =
-            _draftState.tempUpper.toStringAsFixed(1);
-      });
+    final next = _round1(_draftState.tempUpper + 0.1);
+    if (next <= SetpointV2Validator.maxTemp) {
+      _applyStepperUpdate(_draftState.copyWith(tempUpper: next));
     }
   }
 
   void _decreaseTempLower() {
-    if (_round1(_draftState.tempLower - 0.1) >= 0.0) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          tempLower: _round1(_draftState.tempLower - 0.1),
-        );
-        _tempLowerController.text =
-            _draftState.tempLower.toStringAsFixed(1);
-      });
+    final next = _round1(_draftState.tempLower - 0.1);
+    if (next >= SetpointV2Validator.minTemp) {
+      _applyStepperUpdate(_draftState.copyWith(tempLower: next));
     }
   }
 
   void _increaseTempLower() {
-    if (_round1(_draftState.tempLower + 0.1) <= _draftState.tempSetpoint) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          tempLower: _round1(_draftState.tempLower + 0.1),
-        );
-        _tempLowerController.text =
-            _draftState.tempLower.toStringAsFixed(1);
-      });
+    final next = _round1(_draftState.tempLower + 0.1);
+    if (next <= _draftState.tempSetpoint) {
+      _applyStepperUpdate(_draftState.copyWith(tempLower: next));
     }
   }
 
   void _decreaseHumiditySetpoint() {
-    if (_draftState.humiditySetpoint - 1 >= _draftState.humidityLower) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          humiditySetpoint: _draftState.humiditySetpoint - 1,
-        );
-        _humiditySetpointController.text =
-            _draftState.humiditySetpoint.toString();
-      });
+    final next = _draftState.humiditySetpoint - 1;
+    if (next >= _draftState.humidityLower) {
+      _applyStepperUpdate(_draftState.copyWith(humiditySetpoint: next));
     }
   }
 
   void _increaseHumiditySetpoint() {
-    if (_draftState.humiditySetpoint + 1 <= _draftState.humidityUpper) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          humiditySetpoint: _draftState.humiditySetpoint + 1,
-        );
-        _humiditySetpointController.text =
-            _draftState.humiditySetpoint.toString();
-      });
+    final next = _draftState.humiditySetpoint + 1;
+    if (next <= _draftState.humidityUpper) {
+      _applyStepperUpdate(_draftState.copyWith(humiditySetpoint: next));
     }
   }
 
   void _decreaseHumidityUpper() {
-    if (_draftState.humidityUpper - 1 >= _draftState.humiditySetpoint) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          humidityUpper: _draftState.humidityUpper - 1,
-        );
-        _humidityUpperController.text =
-            _draftState.humidityUpper.toString();
-      });
+    final next = _draftState.humidityUpper - 1;
+    if (next >= _draftState.humiditySetpoint) {
+      _applyStepperUpdate(_draftState.copyWith(humidityUpper: next));
     }
   }
 
   void _increaseHumidityUpper() {
-    if (_draftState.humidityUpper + 1 <= 100) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          humidityUpper: _draftState.humidityUpper + 1,
-        );
-        _humidityUpperController.text =
-            _draftState.humidityUpper.toString();
-      });
+    final next = _draftState.humidityUpper + 1;
+    if (next <= SetpointV2Validator.maxHumidity) {
+      _applyStepperUpdate(_draftState.copyWith(humidityUpper: next));
     }
   }
 
   void _decreaseHumidityLower() {
-    if (_draftState.humidityLower - 1 >= 0) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          humidityLower: _draftState.humidityLower - 1,
-        );
-        _humidityLowerController.text =
-            _draftState.humidityLower.toString();
-      });
+    final next = _draftState.humidityLower - 1;
+    if (next >= SetpointV2Validator.minHumidity) {
+      _applyStepperUpdate(_draftState.copyWith(humidityLower: next));
     }
   }
 
   void _increaseHumidityLower() {
-    if (_draftState.humidityLower + 1 <= _draftState.humiditySetpoint) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          humidityLower: _draftState.humidityLower + 1,
-        );
-        _humidityLowerController.text =
-            _draftState.humidityLower.toString();
-      });
+    final next = _draftState.humidityLower + 1;
+    if (next <= _draftState.humiditySetpoint) {
+      _applyStepperUpdate(_draftState.copyWith(humidityLower: next));
     }
   }
 
-  void _decreaseLightSetpoint() {
-    if (_draftState.lightSetpoint - 100 >= _draftState.lightLower) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          lightSetpoint: _draftState.lightSetpoint - 100,
-        );
-        _lightSetpointController.text =
-            _draftState.lightSetpoint.toString();
-      });
+  void _decreaseFanVentilationSpeed() {
+    final next = _draftState.fanVentilationSpeed - 5;
+    if (next >= SetpointV2Validator.minFanSpeed) {
+      _applyStepperUpdate(_draftState.copyWith(fanVentilationSpeed: next));
     }
   }
 
-  void _increaseLightSetpoint() {
-    if (_draftState.lightSetpoint + 100 <= _draftState.lightUpper) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          lightSetpoint: _draftState.lightSetpoint + 100,
-        );
-        _lightSetpointController.text =
-            _draftState.lightSetpoint.toString();
-      });
+  void _increaseFanVentilationSpeed() {
+    final next = _draftState.fanVentilationSpeed + 5;
+    if (next <= _draftState.fanCoolingSpeed) {
+      _applyStepperUpdate(_draftState.copyWith(fanVentilationSpeed: next));
     }
   }
 
-  void _decreaseLightUpper() {
-    if (_draftState.lightUpper - 100 >= _draftState.lightSetpoint) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          lightUpper: _draftState.lightUpper - 100,
-        );
-        _lightUpperController.text =
-            _draftState.lightUpper.toString();
-      });
+  void _decreaseFanCoolingSpeed() {
+    final next = _draftState.fanCoolingSpeed - 5;
+    if (next >= _draftState.fanVentilationSpeed) {
+      _applyStepperUpdate(_draftState.copyWith(fanCoolingSpeed: next));
     }
   }
 
-  void _increaseLightUpper() {
-    if (_draftState.lightUpper + 100 <= 20000) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          lightUpper: _draftState.lightUpper + 100,
-        );
-        _lightUpperController.text =
-            _draftState.lightUpper.toString();
-      });
+  void _increaseFanCoolingSpeed() {
+    final next = _draftState.fanCoolingSpeed + 5;
+    if (next <= SetpointV2Validator.maxFanSpeed) {
+      _applyStepperUpdate(_draftState.copyWith(fanCoolingSpeed: next));
     }
   }
 
-  void _decreaseLightLower() {
-    if (_draftState.lightLower - 100 >= 0) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          lightLower: _draftState.lightLower - 100,
-        );
-        _lightLowerController.text =
-            _draftState.lightLower.toString();
-      });
+  void _decreaseMistMaxOn() {
+    final next = _draftState.maxOnDurationSeconds - 5;
+    if (next >= SetpointV2Validator.minMistMaxOnSeconds) {
+      _applyStepperUpdate(_draftState.copyWith(maxOnDurationSeconds: next));
     }
   }
 
-  void _increaseLightLower() {
-    if (_draftState.lightLower + 100 <= _draftState.lightSetpoint) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          lightLower: _draftState.lightLower + 100,
-        );
-        _lightLowerController.text =
-            _draftState.lightLower.toString();
-      });
+  void _increaseMistMaxOn() {
+    final next = _draftState.maxOnDurationSeconds + 5;
+    if (next <= SetpointV2Validator.maxMistMaxOnSeconds) {
+      _applyStepperUpdate(_draftState.copyWith(maxOnDurationSeconds: next));
     }
   }
 
-  void _decreaseIntakeFan() {
-    if (_draftState.intakeFanSpeed - 5 >= 0) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          intakeFanSpeed: _draftState.intakeFanSpeed - 5,
-        );
-        _intakeController.text = _draftState.intakeFanSpeed.toString();
-      });
+  void _decreaseMistCooldown() {
+    final next = _draftState.cooldownSeconds - 5;
+    if (next >= SetpointV2Validator.minMistCooldownSeconds) {
+      _applyStepperUpdate(_draftState.copyWith(cooldownSeconds: next));
     }
   }
 
-  void _increaseIntakeFan() {
-    if (_draftState.intakeFanSpeed + 5 <= 100) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          intakeFanSpeed: _draftState.intakeFanSpeed + 5,
-        );
-        _intakeController.text = _draftState.intakeFanSpeed.toString();
-      });
-    }
-  }
-
-  void _decreaseExhaustFan() {
-    if (_draftState.exhaustFanSpeed - 5 >= 0) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          exhaustFanSpeed: _draftState.exhaustFanSpeed - 5,
-        );
-        _exhaustController.text = _draftState.exhaustFanSpeed.toString();
-      });
-    }
-  }
-
-  void _increaseExhaustFan() {
-    if (_draftState.exhaustFanSpeed + 5 <= 100) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          exhaustFanSpeed: _draftState.exhaustFanSpeed + 5,
-        );
-        _exhaustController.text = _draftState.exhaustFanSpeed.toString();
-      });
-    }
-  }
-
-  void _decreaseDelayBlower() {
-    if (_draftState.blowerDelay - 5 >= 0) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          blowerDelay: _draftState.blowerDelay - 5,
-        );
-        _delayBlowerController.text = _draftState.blowerDelay.toString();
-      });
-    }
-  }
-
-  void _increaseDelayBlower() {
-    if (_draftState.blowerDelay + 5 <= 3600) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          blowerDelay: _draftState.blowerDelay + 5,
-        );
-        _delayBlowerController.text = _draftState.blowerDelay.toString();
-      });
-    }
-  }
-
-  void _decreaseMistOff() {
-    if (_draftState.mistOff - 5 >= 0) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          mistOff: _draftState.mistOff - 5,
-        );
-        _mistOffController.text = _draftState.mistOff.toString();
-      });
-    }
-  }
-
-  void _increaseMistOff() {
-    if (_draftState.mistOff + 5 <= 100) {
-      setState(() {
-        _draftState = _draftState.copyWith(
-          mistOff: _draftState.mistOff + 5,
-        );
-        _mistOffController.text = _draftState.mistOff.toString();
-      });
+  void _increaseMistCooldown() {
+    final next = _draftState.cooldownSeconds + 5;
+    if (next <= SetpointV2Validator.maxMistCooldownSeconds) {
+      _applyStepperUpdate(_draftState.copyWith(cooldownSeconds: next));
     }
   }
 
@@ -936,6 +613,7 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
 
     setState(() {
       _draftState = _savedState;
+      _validationErrors = const {};
       _setpointErrorMessage = null;
       _updateControllersFromState();
     });
@@ -943,6 +621,9 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
 
   // --- Save Changes Handlers ---
   void _saveChangesSilently() {
+    final validation = _validateAndSyncFromInputs();
+    if (!validation.isValid) return;
+
     final currentKey = DeviceController.instance.selectedSlaveKey;
     final diff = _draftState.diff(_savedState);
     if (diff.isNotEmpty) {
@@ -950,13 +631,23 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
     }
     _savedState = _draftState;
     SetpointProtection.updateCacheForSlave(currentKey, _savedState);
-    _savedIntakeDefault = _savedState.intakeFanSpeed;
-    _savedExhaustDefault = _savedState.exhaustFanSpeed;
-    _savedBlowerDelaySeconds = _savedState.blowerDelay;
   }
 
   Future<void> _saveChanges() async {
     FocusScope.of(context).unfocus();
+
+    final validation = _validateAndSyncFromInputs(formatValidFields: true);
+    if (!validation.isValid) {
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(validation.errorMessages.first),
+          backgroundColor: AppColors.error,
+          duration: const Duration(seconds: 3),
+        ),
+      );
+      return;
+    }
 
     final currentKey = DeviceController.instance.selectedSlaveKey;
     final diff = _draftState.diff(_savedState);
@@ -990,10 +681,8 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
         setState(() {
           _savedState = serverData;
           _draftState = serverData;
+          _validationErrors = const {};
           SetpointProtection.updateCacheForSlave(currentKey, serverData);
-          _savedIntakeDefault = serverData.intakeFanSpeed;
-          _savedExhaustDefault = serverData.exhaustFanSpeed;
-          _savedBlowerDelaySeconds = serverData.blowerDelay;
           _updateControllersFromState();
         });
 
@@ -1029,7 +718,6 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
     final slave = DeviceController.instance.selectedSlave;
     final controlState =
         DeviceControlController.instance.getStateForSlave(slaveKey);
-    final waterLevel = TelemetryService.getWaterLevelForSlave(slaveKey);
 
     return PopScope(
       canPop: !hasUnsavedChanges,
@@ -1046,16 +734,12 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // 1. Header Bagian Atas
               _buildHeader(context),
-
               const Divider(
                 height: 1,
                 thickness: 1,
                 color: AppColors.lightBorder,
               ),
-
-              // 2. Konten Utama: Environmental Setpoint & Device Control
               Padding(
                 padding: EdgeInsets.symmetric(
                   horizontal: isDesktop ? 28.0 : 16.0,
@@ -1065,12 +749,12 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     // ==========================================
-                    // SECTION 1: ENVIRONMENTAL SETPOINT
+                    // SECTION 1: ENVIRONMENTAL SETPOINT (v2)
                     // ==========================================
                     _buildSectionHeader(
                       title: 'Environmental Setpoint',
                       subtitle:
-                          'Configure environmental targets and automatic threshold limits',
+                          'Configure environmental targets, shared fan speed, and mist safety limits',
                       icon: Icons.thermostat_outlined,
                     ),
 
@@ -1082,7 +766,9 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                         child: LinearProgressIndicator(
                           minHeight: 3,
                           backgroundColor: Color(0xFFE2E8F0),
-                          valueColor: AlwaysStoppedAnimation<Color>(AppColors.primary),
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            AppColors.primary,
+                          ),
                         ),
                       ),
 
@@ -1090,7 +776,10 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                       Container(
                         key: const Key('setpoint_error_banner'),
                         margin: const EdgeInsets.only(bottom: 12),
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
                         decoration: BoxDecoration(
                           color: const Color(0xFFFEF2F2),
                           borderRadius: BorderRadius.circular(8),
@@ -1098,7 +787,11 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                         ),
                         child: Row(
                           children: [
-                            const Icon(Icons.error_outline_rounded, color: Color(0xFFDC2626), size: 18),
+                            const Icon(
+                              Icons.error_outline_rounded,
+                              color: Color(0xFFDC2626),
+                              size: 18,
+                            ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
@@ -1111,13 +804,21 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                               ),
                             ),
                             IconButton(
-                              icon: const Icon(Icons.refresh_rounded, color: Color(0xFFB91C1C), size: 18),
+                              icon: const Icon(
+                                Icons.refresh_rounded,
+                                color: Color(0xFFB91C1C),
+                                size: 18,
+                              ),
                               tooltip: 'Coba Lagi',
-                              onPressed: () => _fetchServerSetpoints(DeviceController.instance.selectedSlaveKey),
+                              onPressed: () => _fetchServerSetpoints(
+                                DeviceController.instance.selectedSlaveKey,
+                              ),
                             ),
                           ],
                         ),
                       ),
+
+                    if (hasValidationErrors) _buildValidationBanner(),
 
                     LayoutBuilder(
                       builder: (context, constraints) {
@@ -1133,7 +834,6 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
 
                     const SizedBox(height: 18),
 
-                    // Card Automatic Logic (informational)
                     const AutomaticLogicCard(),
 
                     const SizedBox(height: 28),
@@ -1145,12 +845,12 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                     const SizedBox(height: 24),
 
                     // ==========================================
-                    // SECTION 2: DEVICE CONTROL
+                    // SECTION 2: DEVICE CONTROL (Firmware v2)
                     // ==========================================
                     _buildSectionHeader(
                       title: 'Device Control',
                       subtitle:
-                          'Directly monitor and manage chamber actuators',
+                          'Directly monitor and manage actual prototype actuators (LED Heater, Mist Maker, Shared Fan)',
                       icon: Icons.settings_input_component_rounded,
                     ),
 
@@ -1162,7 +862,49 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                         child: LinearProgressIndicator(
                           minHeight: 3,
                           backgroundColor: Color(0xFFE2E8F0),
-                          valueColor: AlwaysStoppedAnimation<Color>(AppColors.primary),
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            AppColors.primary,
+                          ),
+                        ),
+                      ),
+
+                    if (!(DeviceController
+                            .instance
+                            .selectedSlave
+                            .controller
+                            ?.physicalOutputsEnabled ??
+                        true))
+                      Container(
+                        key: const Key('control_dry_run_banner'),
+                        margin: const EdgeInsets.only(bottom: 12),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFFBEB),
+                          borderRadius: BorderRadius.circular(8),
+                          border: Border.all(color: const Color(0xFFFDE68A)),
+                        ),
+                        child: const Row(
+                          children: [
+                            Icon(
+                              Icons.shield_outlined,
+                              color: Color(0xFFD97706),
+                              size: 18,
+                            ),
+                            SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'DRY-RUN — PHYSICAL OUTPUTS DISABLED: Perintah manual hanya memperbarui target memori ESP32; relay & fan fisik tetap OFF/0%.',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Color(0xFFB45309),
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
 
@@ -1170,7 +912,10 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                       Container(
                         key: const Key('actuator_error_banner'),
                         margin: const EdgeInsets.only(bottom: 12),
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
                         decoration: BoxDecoration(
                           color: const Color(0xFFFEF2F2),
                           borderRadius: BorderRadius.circular(8),
@@ -1178,7 +923,11 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                         ),
                         child: Row(
                           children: [
-                            const Icon(Icons.error_outline_rounded, color: Color(0xFFDC2626), size: 18),
+                            const Icon(
+                              Icons.error_outline_rounded,
+                              color: Color(0xFFDC2626),
+                              size: 18,
+                            ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
@@ -1194,11 +943,15 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                         ),
                       ),
 
-                    if (controlState.isDelivered == true && controlState.deliveryStatus != null)
+                    if (controlState.isDelivered == true &&
+                        controlState.deliveryStatus != null)
                       Container(
                         key: const Key('actuator_delivery_banner'),
                         margin: const EdgeInsets.only(bottom: 12),
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
                         decoration: BoxDecoration(
                           color: const Color(0xFFF0FDF4),
                           borderRadius: BorderRadius.circular(8),
@@ -1206,11 +959,15 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                         ),
                         child: Row(
                           children: [
-                            const Icon(Icons.check_circle_outline_rounded, color: Color(0xFF16A34A), size: 18),
+                            const Icon(
+                              Icons.check_circle_outline_rounded,
+                              color: Color(0xFF16A34A),
+                              size: 18,
+                            ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
-                                '${controlState.deliveryStatus!} • Telemetry firmware: ${controlState.lastFeedbackReported != null ? "Tercatat (${controlState.lastFeedbackReported!.toLocal().toIso8601String().substring(11, 19)})" : "Menunggu laporan"} • Perangkat fisik: Belum terverifikasi (Mode simulasi)',
+                                '${controlState.deliveryStatus!} • Telemetry firmware: ${controlState.lastFeedbackReported != null ? "Tercatat (${controlState.lastFeedbackReported!.toLocal().toIso8601String().substring(11, 19)})" : "Menunggu laporan"}',
                                 style: const TextStyle(
                                   fontSize: 12,
                                   color: Color(0xFF15803D),
@@ -1222,11 +979,15 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                         ),
                       ),
 
-                    if (controlState.isDelivered == false && controlState.deliveryStatus != null)
+                    if (controlState.isDelivered == false &&
+                        controlState.deliveryStatus != null)
                       Container(
                         key: const Key('actuator_warning_banner'),
                         margin: const EdgeInsets.only(bottom: 12),
-                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
                         decoration: BoxDecoration(
                           color: const Color(0xFFFFFBEB),
                           borderRadius: BorderRadius.circular(8),
@@ -1234,7 +995,11 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                         ),
                         child: Row(
                           children: [
-                            const Icon(Icons.warning_amber_rounded, color: Color(0xFFD97706), size: 18),
+                            const Icon(
+                              Icons.warning_amber_rounded,
+                              color: Color(0xFFD97706),
+                              size: 18,
+                            ),
                             const SizedBox(width: 8),
                             Expanded(
                               child: Text(
@@ -1250,11 +1015,14 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                         ),
                       ),
 
-                    // Panel Status Integrasi Jalur Kontrol Aktuator (4 Tahap Transparan)
+                    // Panel Status Integrasi Jalur Kontrol Aktuator (Firmware v2)
                     Container(
                       key: const Key('actuator_integration_status_panel'),
                       margin: const EdgeInsets.only(bottom: 14),
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
                       decoration: BoxDecoration(
                         color: const Color(0xFFF8FAFC),
                         borderRadius: BorderRadius.circular(8),
@@ -1265,7 +1033,11 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                         children: [
                           Row(
                             children: [
-                              const Icon(Icons.info_outline_rounded, size: 15, color: Color(0xFF64748B)),
+                              const Icon(
+                                Icons.info_outline_rounded,
+                                size: 15,
+                                color: Color(0xFF64748B),
+                              ),
                               const SizedBox(width: 6),
                               Expanded(
                                 child: Text(
@@ -1287,14 +1059,18 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                             children: [
                               _buildStatusChip(
                                 label: 'Perintah Target',
-                                value: controlState.isLoading ? 'Menyimpan...' : 'Tersimpan (MySQL)',
+                                value: controlState.isLoading
+                                    ? 'Menyimpan...'
+                                    : 'Tersimpan (MySQL)',
                                 isSuccess: !controlState.isLoading,
                               ),
                               _buildStatusChip(
                                 label: 'Broker MQTT',
                                 value: controlState.isDelivered == false
                                     ? 'Belum Terkirim'
-                                    : (controlState.isDelivered == true ? 'Terpublikasi' : 'Siap Kirim'),
+                                    : (controlState.isDelivered == true
+                                        ? 'Terpublikasi'
+                                        : 'Siap Kirim'),
                                 isSuccess: controlState.isDelivered != false,
                               ),
                               _buildStatusChip(
@@ -1302,12 +1078,35 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                                 value: controlState.lastFeedbackReported != null
                                     ? 'Diterima'
                                     : 'Menunggu',
-                                isSuccess: controlState.lastFeedbackReported != null,
+                                isSuccess:
+                                    controlState.lastFeedbackReported != null,
                               ),
                               _buildStatusChip(
-                                label: 'Hardware Fisik',
-                                value: 'Mode Simulasi',
-                                isNeutral: true,
+                                label: 'Command ACK',
+                                value: _commandStatusLabel(
+                                  controlState.lastCommandStatus,
+                                ),
+                                isSuccess:
+                                    controlState.lastCommandStatus == 'APPLIED',
+                                isError: controlState.lastCommandStatus ==
+                                        'REJECTED' ||
+                                    controlState.lastCommandStatus ==
+                                        'FAILED' ||
+                                    controlState.lastCommandStatus == 'TIMEOUT',
+                                isNeutral:
+                                    controlState.lastCommandStatus == null,
+                              ),
+                              _buildStatusChip(
+                                label: 'Controller',
+                                value: controlState.safetyOverride
+                                    ? 'SAFETY OVERRIDE'
+                                    : (controlState.controllerState ??
+                                        'NORMAL'),
+                                isSuccess: !controlState.safetyOverride &&
+                                    controlState.controllerState != null,
+                                isError: controlState.safetyOverride,
+                                isNeutral: !controlState.safetyOverride &&
+                                    controlState.controllerState == null,
                               ),
                             ],
                           ),
@@ -1315,10 +1114,12 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                       ),
                     ),
 
-                    // Global Operating Mode Selector
+                    // Global Shortcut Operating Mode Selector (Set All AUTO / Set All MANUAL)
                     OperatingModeSelector(
                       isAllAuto: controlState.isAllAuto,
                       isAllManual: controlState.isAllManual,
+                      modeSyncStatus: controlState.modeSyncStatus,
+                      modeSyncError: controlState.modeSyncError,
                       onSetAllAuto: () => DeviceControlController.instance
                           .setOperatingMode(slaveKey, DeviceMode.auto),
                       onSetAllManual: () => DeviceControlController.instance
@@ -1327,127 +1128,82 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
 
                     const SizedBox(height: 16),
 
-                    // 1. Mist Maker
+                    // 1. LED Heater (Relay CH2 — GPIO 27, Independent AUTO/MANUAL)
                     DeviceControlCard(
+                      key: const Key('actuator_card_led_heater'),
+                      title: 'LED Heater',
+                      description:
+                          'Temp control (GPIO 27) • Actual: ${controlState.ledHeaterFeedback == null ? "Unreported" : (controlState.ledHeaterFeedback! ? "ON" : "OFF")}${controlState.requestedLedHeater != null ? " • Requested: ${controlState.requestedLedHeater! ? "ON" : "OFF"}" : ""}${controlState.safetyOverride ? " • Safety Override" : ""}',
+                      isLamp: true,
+                      isAutoMode: controlState.ledHeaterMode == DeviceMode.auto,
+                      statusText: controlState.ledHeaterOn ? 'ON' : 'OFF',
+                      controlType: DeviceControlType.toggle,
+                      isOn: controlState.ledHeaterOn,
+                      onModeToggle: (isAuto) {
+                        DeviceControlController.instance.setLedHeaterMode(
+                          slaveKey,
+                          isAuto ? DeviceMode.auto : DeviceMode.manual,
+                        );
+                      },
+                      onToggleChanged: (val) {
+                        DeviceControlController.instance
+                            .setLedHeater(slaveKey, val);
+                      },
+                    ),
+
+                    const SizedBox(height: 12),
+
+                    // 2. Mist Maker (Relay CH1 — GPIO 26, Independent AUTO/MANUAL)
+                    DeviceControlCard(
+                      key: const Key('actuator_card_mist_maker'),
                       title: 'Mist Maker',
-                      description: 'Produces humidity',
+                      description:
+                          'Humidity control (GPIO 26) • Actual: ${controlState.mistMakerFeedback == null ? "Unreported" : (controlState.mistMakerFeedback! ? "ON" : "OFF")}${controlState.requestedMistMaker != null ? " • Requested: ${controlState.requestedMistMaker! ? "ON" : "OFF"}" : ""} • Max ON: ${_savedState.maxOnDurationSeconds}s • Cooldown: ${(controlState.mistCooldownRemainingSec ?? 0) > 0 ? "${controlState.mistCooldownRemainingSec}s rem" : "${_savedState.cooldownSeconds}s"}${controlState.safetyOverride ? " • Safety Override" : ""}',
                       isMistMaker: true,
-                      isAutoMode:
-                          controlState.mistMakerMode == DeviceMode.auto,
+                      isAutoMode: controlState.mistMakerMode == DeviceMode.auto,
                       statusText: controlState.mistMakerOn ? 'ON' : 'OFF',
                       controlType: DeviceControlType.toggle,
                       isOn: controlState.mistMakerOn,
-                      onToggleChanged: (val) {
-                        DeviceControlController.instance
-                            .setMistMaker(slaveKey, val);
-                      },
                       onModeToggle: (isAuto) {
                         DeviceControlController.instance.setMistMakerMode(
                           slaveKey,
                           isAuto ? DeviceMode.auto : DeviceMode.manual,
                         );
                       },
-                    ),
-
-                    const SizedBox(height: 12),
-
-                    // 2. Blower
-                    DeviceControlCard(
-                      title: 'Blower',
-                      description: 'Chamber circulation',
-                      isMistMaker: false,
-                      isAutoMode:
-                          controlState.blowerMode == DeviceMode.auto,
-                      statusText: controlState.blowerOn ? 'ON' : 'OFF',
-                      controlType: DeviceControlType.toggle,
-                      isOn: controlState.blowerOn,
                       onToggleChanged: (val) {
                         DeviceControlController.instance
-                            .setBlower(slaveKey, val);
-                      },
-                      onModeToggle: (isAuto) {
-                        DeviceControlController.instance.setBlowerMode(
-                          slaveKey,
-                          isAuto ? DeviceMode.auto : DeviceMode.manual,
-                        );
+                            .setMistMaker(slaveKey, val);
                       },
                     ),
 
                     const SizedBox(height: 12),
 
-                    // 3. Intake Fan
+                    // 3. Fan Group (Single PWM — GPIO 18, Independent AUTO/MANUAL, AUTO->MANUAL = 0%)
                     DeviceControlCard(
-                      title: 'Intake Fan',
-                      description: 'Fresh air intake',
+                      key: const Key('actuator_card_fan_group'),
+                      title: 'Fan',
+                      description:
+                          'Fan Group • Single PWM 0–100% (GPIO 18) • Actual: ${controlState.fanSpeedFeedback == null ? "Unreported" : "${controlState.fanSpeedFeedback} %"}${controlState.requestedFanSpeed != null ? " • Requested: ${controlState.requestedFanSpeed} %" : ""} • State: ${controlState.controllerState ?? "NORMAL"}${controlState.safetyOverride ? " • Safety Override" : ""}',
                       isMistMaker: false,
-                      isAutoMode:
-                          controlState.intakeFanMode == DeviceMode.auto,
-                      statusText: '${controlState.intakeFanSpeed} %',
+                      isAutoMode: controlState.fanMode == DeviceMode.auto,
+                      statusText: '${controlState.fanSpeed} %',
                       controlType: DeviceControlType.slider,
-                      fanSpeed: controlState.intakeFanSpeed,
+                      fanSpeed: controlState.fanSpeed,
+                      onModeToggle: (isAuto) {
+                        DeviceControlController.instance.setFanMode(
+                          slaveKey,
+                          isAuto ? DeviceMode.auto : DeviceMode.manual,
+                        );
+                      },
                       onFanSpeedChanged: (val) {
                         DeviceControlController.instance
-                            .setIntakeFan(slaveKey, val);
-                      },
-                      onModeToggle: (isAuto) {
-                        DeviceControlController.instance.setIntakeFanMode(
-                          slaveKey,
-                          isAuto ? DeviceMode.auto : DeviceMode.manual,
-                        );
+                            .setFanSpeed(slaveKey, val);
                       },
                     ),
 
-                    const SizedBox(height: 12),
+                    const SizedBox(height: 14),
 
-                    // 4. Exhaust Fan
-                    DeviceControlCard(
-                      title: 'Exhaust Fan',
-                      description: 'Air outlet',
-                      isMistMaker: false,
-                      isAutoMode:
-                          controlState.exhaustFanMode == DeviceMode.auto,
-                      statusText: '${controlState.exhaustFanSpeed} %',
-                      controlType: DeviceControlType.slider,
-                      fanSpeed: controlState.exhaustFanSpeed,
-                      onFanSpeedChanged: (val) {
-                        DeviceControlController.instance
-                            .setExhaustFan(slaveKey, val);
-                      },
-                      onModeToggle: (isAuto) {
-                        DeviceControlController.instance.setExhaustFanMode(
-                          slaveKey,
-                          isAuto ? DeviceMode.auto : DeviceMode.manual,
-                        );
-                      },
-                    ),
-
-                    const SizedBox(height: 12),
-
-                    // 5. Lampu (Manual Only)
-                    DeviceControlCard(
-                      title: 'Lampu',
-                      description: 'Pencahayaan chamber',
-                      isLamp: true,
-                      isManualOnly: true,
-                      isAutoMode: false,
-                      statusText: controlState.lampOn ? 'ON' : 'OFF',
-                      controlType: DeviceControlType.toggle,
-                      isOn: controlState.lampOn,
-                      onToggleChanged: (val) {
-                        DeviceControlController.instance
-                            .setLamp(slaveKey, val);
-                      },
-                    ),
-
-                    const SizedBox(height: 12),
-
-                    // 6. Water Level (Read-Only)
-                    WaterLevelControlCard(
-                      title: 'Water Level',
-                      description: waterLevel.description,
-                      status: waterLevel.status,
-                      percentage: waterLevel.percentageDisplay,
-                    ),
+                    const DeviceNoticeCard(),
                   ],
                 ),
               ),
@@ -1460,21 +1216,98 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
     );
   }
 
+  String _commandStatusLabel(String? status) {
+    switch (status) {
+      case 'PENDING':
+        return 'Menunggu ACK...';
+      case 'APPLIED':
+        return 'Diterapkan (APPLIED)';
+      case 'REJECTED':
+        return 'Ditolak (REJECTED)';
+      case 'FAILED':
+        return 'Gagal Kirim (FAILED)';
+      case 'TIMEOUT':
+        return 'Timeout ACK';
+      default:
+        return 'Siap';
+    }
+  }
+
+  Widget _buildValidationBanner() {
+    final messages = _validationErrors.values.toList(growable: false);
+    return Container(
+      key: const Key('setpoint_validation_error_banner'),
+      margin: const EdgeInsets.only(bottom: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFEF2F2),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: const Color(0xFFFCA5A5)),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(top: 1),
+            child: Icon(
+              Icons.warning_amber_rounded,
+              color: Color(0xFFDC2626),
+              size: 18,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Perbaiki nilai setpoint yang tidak valid sebelum menyimpan:',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF991B1B),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                for (final msg in messages)
+                  Text(
+                    '• $msg',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Color(0xFFB91C1C),
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildStatusChip({
     required String label,
     required String value,
     bool isSuccess = false,
+    bool isError = false,
     bool isNeutral = false,
   }) {
-    final Color bg = isNeutral
-        ? const Color(0xFFF1F5F9)
-        : (isSuccess ? const Color(0xFFF0FDF4) : const Color(0xFFFFFBEB));
-    final Color border = isNeutral
-        ? const Color(0xFFCBD5E1)
-        : (isSuccess ? const Color(0xFFBBF7D0) : const Color(0xFFFDE68A));
-    final Color text = isNeutral
-        ? const Color(0xFF475569)
-        : (isSuccess ? const Color(0xFF166534) : const Color(0xFF92400E));
+    final Color bg = isError
+        ? const Color(0xFFFEF2F2)
+        : (isNeutral
+            ? const Color(0xFFF1F5F9)
+            : (isSuccess ? const Color(0xFFF0FDF4) : const Color(0xFFFFFBEB)));
+    final Color border = isError
+        ? const Color(0xFFFCA5A5)
+        : (isNeutral
+            ? const Color(0xFFCBD5E1)
+            : (isSuccess ? const Color(0xFFBBF7D0) : const Color(0xFFFDE68A)));
+    final Color text = isError
+        ? const Color(0xFFB91C1C)
+        : (isNeutral
+            ? const Color(0xFF475569)
+            : (isSuccess ? const Color(0xFF166534) : const Color(0xFF92400E)));
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -1507,7 +1340,6 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
     );
   }
 
-  /// Section Header dengan Icon dan Tipografi yang konsisten
   Widget _buildSectionHeader({
     required String title,
     required String subtitle,
@@ -1545,7 +1377,6 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
     );
   }
 
-  /// Header Control & Setpoint yang konsisten dengan desain Germination Chamber
   Widget _buildHeader(BuildContext context) {
     final isDesktop = context.isDesktop;
 
@@ -1562,7 +1393,6 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              // Judul, Badge Device, & Indikator Unsaved changes
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1584,9 +1414,12 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                         ListenableBuilder(
                           listenable: DeviceController.instance,
                           builder: (context, _) {
-                            final slave = DeviceController.instance.selectedSlave;
+                            final slave =
+                                DeviceController.instance.selectedSlave;
                             return Container(
-                              key: const Key('active_device_badge_control_setpoint'),
+                              key: const Key(
+                                'active_device_badge_control_setpoint',
+                              ),
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 8,
                                 vertical: 3,
@@ -1599,7 +1432,9 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                                 ),
                               ),
                               child: SizedBox(
-                                key: const Key('active_device_badge_device_control'),
+                                key: const Key(
+                                  'active_device_badge_device_control',
+                                ),
                                 child: Container(
                                   key: const Key('active_device_badge_setpoint'),
                                   child: Text(
@@ -1623,31 +1458,41 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                               vertical: 3,
                             ),
                             decoration: BoxDecoration(
-                              color: const Color(0xFFF0FDF4),
+                              color: hasValidationErrors
+                                  ? const Color(0xFFFEF2F2)
+                                  : const Color(0xFFF0FDF4),
                               borderRadius: BorderRadius.circular(12),
                               border: Border.all(
-                                color: const Color(0xFFBBF7D0),
+                                color: hasValidationErrors
+                                    ? const Color(0xFFFCA5A5)
+                                    : const Color(0xFFBBF7D0),
                                 width: 1.0,
                               ),
                             ),
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                const Icon(
+                                Icon(
                                   Icons.circle,
                                   size: 7,
-                                  color: AppColors.primary,
+                                  color: hasValidationErrors
+                                      ? const Color(0xFFDC2626)
+                                      : AppColors.primary,
                                 ),
                                 const SizedBox(width: 5),
                                 Flexible(
                                   child: Text(
-                                    modifiedParametersCount > 0
-                                        ? 'Unsaved changes · $modifiedParametersCount'
-                                        : 'Unsaved changes',
-                                    style: const TextStyle(
+                                    hasValidationErrors
+                                        ? 'Invalid input'
+                                        : (modifiedParametersCount > 0
+                                            ? 'Unsaved changes · $modifiedParametersCount'
+                                            : 'Unsaved changes'),
+                                    style: TextStyle(
                                       fontSize: 11.5,
                                       fontWeight: FontWeight.w600,
-                                      color: AppColors.primary,
+                                      color: hasValidationErrors
+                                          ? const Color(0xFFDC2626)
+                                          : AppColors.primary,
                                     ),
                                     overflow: TextOverflow.ellipsis,
                                   ),
@@ -1669,8 +1514,6 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                 ),
               ),
               const SizedBox(width: 12),
-
-              // Aksi Kanan: Selector Chamber (Desktop) + Bell Notifikasi + Waktu & Tanggal
               Row(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.center,
@@ -1716,11 +1559,17 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
     );
   }
 
-  /// Sticky Action Bar di bagian bawah layar saat terdapat perubahan belum disimpan
   Widget _buildStickyActionBar(bool isDesktop) {
+    final canApply = !_isSavingSetpoints && !hasValidationErrors;
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final isCompact = constraints.maxWidth < 850;
+        final statusLabel = hasValidationErrors
+            ? 'Fix validation errors before applying'
+            : (modifiedParametersCount > 0
+                ? 'Unsaved changes ($modifiedParametersCount)'
+                : 'Unsaved changes');
 
         if (isCompact) {
           return Container(
@@ -1751,17 +1600,25 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                 children: [
                   Row(
                     children: [
-                      const Icon(Icons.info_outline, size: 18, color: AppColors.primary),
+                      Icon(
+                        hasValidationErrors
+                            ? Icons.error_outline
+                            : Icons.info_outline,
+                        size: 18,
+                        color: hasValidationErrors
+                            ? const Color(0xFFDC2626)
+                            : AppColors.primary,
+                      ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          modifiedParametersCount > 0
-                              ? 'Unsaved changes ($modifiedParametersCount)'
-                              : 'Unsaved changes',
-                          style: const TextStyle(
+                          statusLabel,
+                          style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
-                            color: AppColors.lightTextPrimary,
+                            color: hasValidationErrors
+                                ? const Color(0xFFB91C1C)
+                                : AppColors.lightTextPrimary,
                           ),
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -1778,8 +1635,14 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                           style: OutlinedButton.styleFrom(
                             foregroundColor: AppColors.lightTextPrimary,
                             backgroundColor: Colors.white,
-                            side: const BorderSide(color: Color(0xFFCBD5E1), width: 1.0),
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            side: const BorderSide(
+                              color: Color(0xFFCBD5E1),
+                              width: 1.0,
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(6),
                             ),
@@ -1799,12 +1662,15 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                       Expanded(
                         child: ElevatedButton(
                           key: const Key('action_bar_apply_btn'),
-                          onPressed: _isSavingSetpoints ? null : _saveChanges,
+                          onPressed: canApply ? _saveChanges : null,
                           style: ElevatedButton.styleFrom(
                             backgroundColor: AppColors.primary,
                             foregroundColor: Colors.white,
                             elevation: 0,
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(6),
                             ),
@@ -1860,26 +1726,38 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              // Kiri: Info perubahan
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.info_outline, size: 18, color: AppColors.primary),
-                  const SizedBox(width: 8),
-                  Text(
-                    modifiedParametersCount > 0
-                        ? 'Unsaved changes ($modifiedParametersCount)'
-                        : 'Unsaved changes',
-                    style: const TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: FontWeight.w600,
-                      color: AppColors.lightTextPrimary,
+              Expanded(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      hasValidationErrors
+                          ? Icons.error_outline
+                          : Icons.info_outline,
+                      size: 18,
+                      color: hasValidationErrors
+                          ? const Color(0xFFDC2626)
+                          : AppColors.primary,
                     ),
-                  ),
-                ],
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        statusLabel,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: hasValidationErrors
+                              ? const Color(0xFFB91C1C)
+                              : AppColors.lightTextPrimary,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
+                ),
               ),
-
-              // Kanan: [Discard changes] [Apply changes]
+              const SizedBox(width: 12),
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -1889,8 +1767,14 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                     style: OutlinedButton.styleFrom(
                       foregroundColor: AppColors.lightTextPrimary,
                       backgroundColor: Colors.white,
-                      side: const BorderSide(color: Color(0xFFCBD5E1), width: 1.0),
-                      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                      side: const BorderSide(
+                        color: Color(0xFFCBD5E1),
+                        width: 1.0,
+                      ),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 12,
+                      ),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(6),
                       ),
@@ -1906,12 +1790,15 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                   const SizedBox(width: 12),
                   ElevatedButton(
                     key: const Key('action_bar_apply_btn'),
-                    onPressed: _isSavingSetpoints ? null : _saveChanges,
+                    onPressed: canApply ? _saveChanges : null,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.primary,
                       foregroundColor: Colors.white,
                       elevation: 0,
-                      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 22,
+                        vertical: 12,
+                      ),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(6),
                       ),
@@ -1942,42 +1829,33 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
     );
   }
 
-  /// Susunan 3 Kolom Desktop untuk Setpoint
+  /// Susunan 3 Kolom Desktop untuk Setpoint v2
   Widget _buildDesktopSetpointLayout() {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // KIRI: Temperature & Cahaya
         Expanded(
           flex: 1,
           child: Column(
             children: [
               _buildTemperatureCard(),
               const SizedBox(height: 18),
-              _buildCahayaCard(),
+              _buildVentilasiCard(),
             ],
           ),
         ),
-
         const SizedBox(width: 18),
-
-        // TENGAH: Kelembapan, Ventilasi (Kipas), Parameter Lainnya
         Expanded(
           flex: 1,
           child: Column(
             children: [
               _buildKelembapanCard(),
               const SizedBox(height: 18),
-              _buildVentilasiCard(),
-              const SizedBox(height: 18),
-              _buildParameterLainnyaCard(),
+              _buildMistMakerSafetyCard(),
             ],
           ),
         ),
-
         const SizedBox(width: 18),
-
-        // KANAN: Ventilation defaults
         Expanded(
           flex: 1,
           child: _buildVentilationDefaultsCard(),
@@ -1986,33 +1864,16 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
     );
   }
 
-  /// Susunan 2 Kolom Tablet / Layar Menengah (680px <= width < 1050px)
+  /// Susunan 2 Kolom Tablet (680px <= width < 1050px)
   Widget _buildTabletSetpointLayout() {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // KOLOM 1: Temperature, Cahaya, Parameter Lainnya
         Expanded(
           flex: 1,
           child: Column(
             children: [
               _buildTemperatureCard(),
-              const SizedBox(height: 18),
-              _buildCahayaCard(),
-              const SizedBox(height: 18),
-              _buildParameterLainnyaCard(),
-            ],
-          ),
-        ),
-
-        const SizedBox(width: 18),
-
-        // KOLOM 2: Kelembapan, Ventilasi (Kipas), Ventilation defaults
-        Expanded(
-          flex: 1,
-          child: Column(
-            children: [
-              _buildKelembapanCard(),
               const SizedBox(height: 18),
               _buildVentilasiCard(),
               const SizedBox(height: 18),
@@ -2020,11 +1881,22 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
             ],
           ),
         ),
+        const SizedBox(width: 18),
+        Expanded(
+          flex: 1,
+          child: Column(
+            children: [
+              _buildKelembapanCard(),
+              const SizedBox(height: 18),
+              _buildMistMakerSafetyCard(),
+            ],
+          ),
+        ),
       ],
     );
   }
 
-  /// Susunan Kolom Responsif untuk Layar Sempit / Mobile (< 680px)
+  /// Susunan 1 Kolom Mobile (< 680px)
   Widget _buildMobileSetpointLayout() {
     return Column(
       children: [
@@ -2032,11 +1904,9 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
         const SizedBox(height: 14),
         _buildKelembapanCard(),
         const SizedBox(height: 14),
-        _buildCahayaCard(),
-        const SizedBox(height: 14),
         _buildVentilasiCard(),
         const SizedBox(height: 14),
-        _buildParameterLainnyaCard(),
+        _buildMistMakerSafetyCard(),
         const SizedBox(height: 14),
         _buildVentilationDefaultsCard(),
       ],
@@ -2044,7 +1914,7 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
   }
 
   // ==========================================
-  // SETPOINT CARD BUILDERS
+  // FIRMWARE V2 SETPOINT CARD BUILDERS
   // ==========================================
 
   Widget _buildTemperatureCard() {
@@ -2063,13 +1933,17 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
           focusNode: _tempSetpointFocus,
           unit: '°C',
           isDecimal: true,
-          onSubmitted: _commitTempSetpoint,
-          onDecrement: _round1(_draftState.tempSetpoint - 0.1) >=
-                  _draftState.tempLower
+          errorText: _validationErrors['tempSetpoint'],
+          onChanged: (_) => _validateAndSyncFromInputs(),
+          onSubmitted: (_) => _validateAndSyncFromInputs(formatValidFields: true),
+          onDecrement: !hasValidationErrors &&
+                  _round1(_draftState.tempSetpoint - 0.1) >=
+                      _draftState.tempLower
               ? _decreaseTempSetpoint
               : null,
-          onIncrement: _round1(_draftState.tempSetpoint + 0.1) <=
-                  _draftState.tempUpper
+          onIncrement: !hasValidationErrors &&
+                  _round1(_draftState.tempSetpoint + 0.1) <=
+                      _draftState.tempUpper
               ? _increaseTempSetpoint
               : null,
           decKey: const Key('temp_setpoint_dec'),
@@ -2083,13 +1957,19 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
           focusNode: _tempUpperFocus,
           unit: '°C',
           isDecimal: true,
-          onSubmitted: _commitTempUpper,
-          onDecrement: _round1(_draftState.tempUpper - 0.1) >=
-                  _draftState.tempSetpoint
+          errorText: _validationErrors['tempUpper'],
+          onChanged: (_) => _validateAndSyncFromInputs(),
+          onSubmitted: (_) => _validateAndSyncFromInputs(formatValidFields: true),
+          onDecrement: !hasValidationErrors &&
+                  _round1(_draftState.tempUpper - 0.1) >=
+                      _draftState.tempSetpoint
               ? _decreaseTempUpper
               : null,
-          onIncrement:
-              _draftState.tempUpper + 0.1 <= 50.0 ? _increaseTempUpper : null,
+          onIncrement: !hasValidationErrors &&
+                  _round1(_draftState.tempUpper + 0.1) <=
+                      SetpointV2Validator.maxTemp
+              ? _increaseTempUpper
+              : null,
           decKey: const Key('temp_upper_dec'),
           incKey: const Key('temp_upper_inc'),
           valKey: const Key('temp_upper_val'),
@@ -2101,12 +1981,17 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
           focusNode: _tempLowerFocus,
           unit: '°C',
           isDecimal: true,
-          onSubmitted: _commitTempLower,
-          onDecrement: _draftState.tempLower - 0.1 >= 0.0
+          errorText: _validationErrors['tempLower'],
+          onChanged: (_) => _validateAndSyncFromInputs(),
+          onSubmitted: (_) => _validateAndSyncFromInputs(formatValidFields: true),
+          onDecrement: !hasValidationErrors &&
+                  _round1(_draftState.tempLower - 0.1) >=
+                      SetpointV2Validator.minTemp
               ? _decreaseTempLower
               : null,
-          onIncrement: _round1(_draftState.tempLower + 0.1) <=
-                  _draftState.tempSetpoint
+          onIncrement: !hasValidationErrors &&
+                  _round1(_draftState.tempLower + 0.1) <=
+                      _draftState.tempSetpoint
               ? _increaseTempLower
               : null,
           decKey: const Key('temp_lower_dec'),
@@ -2133,13 +2018,15 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
           controller: _humiditySetpointController,
           focusNode: _humiditySetpointFocus,
           unit: '%RH',
-          onSubmitted: _commitHumiditySetpoint,
-          onDecrement: _draftState.humiditySetpoint - 1 >=
-                  _draftState.humidityLower
+          errorText: _validationErrors['humiditySetpoint'],
+          onChanged: (_) => _validateAndSyncFromInputs(),
+          onSubmitted: (_) => _validateAndSyncFromInputs(formatValidFields: true),
+          onDecrement: !hasValidationErrors &&
+                  _draftState.humiditySetpoint - 1 >= _draftState.humidityLower
               ? _decreaseHumiditySetpoint
               : null,
-          onIncrement: _draftState.humiditySetpoint + 1 <=
-                  _draftState.humidityUpper
+          onIncrement: !hasValidationErrors &&
+                  _draftState.humiditySetpoint + 1 <= _draftState.humidityUpper
               ? _increaseHumiditySetpoint
               : null,
           decKey: const Key('humidity_setpoint_dec'),
@@ -2152,13 +2039,18 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
           controller: _humidityUpperController,
           focusNode: _humidityUpperFocus,
           unit: '%RH',
-          onSubmitted: _commitHumidityUpper,
-          onDecrement: _draftState.humidityUpper - 1 >=
-                  _draftState.humiditySetpoint
+          errorText: _validationErrors['humidityUpper'],
+          onChanged: (_) => _validateAndSyncFromInputs(),
+          onSubmitted: (_) => _validateAndSyncFromInputs(formatValidFields: true),
+          onDecrement: !hasValidationErrors &&
+                  _draftState.humidityUpper - 1 >= _draftState.humiditySetpoint
               ? _decreaseHumidityUpper
               : null,
-          onIncrement:
-              _draftState.humidityUpper + 1 <= 100 ? _increaseHumidityUpper : null,
+          onIncrement: !hasValidationErrors &&
+                  _draftState.humidityUpper + 1 <=
+                      SetpointV2Validator.maxHumidity
+              ? _increaseHumidityUpper
+              : null,
           decKey: const Key('humidity_upper_dec'),
           incKey: const Key('humidity_upper_inc'),
           valKey: const Key('humidity_upper_val'),
@@ -2169,87 +2061,22 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
           controller: _humidityLowerController,
           focusNode: _humidityLowerFocus,
           unit: '%RH',
-          onSubmitted: _commitHumidityLower,
-          onDecrement:
-              _draftState.humidityLower - 1 >= 0 ? _decreaseHumidityLower : null,
-          onIncrement: _draftState.humidityLower + 1 <=
-                  _draftState.humiditySetpoint
+          errorText: _validationErrors['humidityLower'],
+          onChanged: (_) => _validateAndSyncFromInputs(),
+          onSubmitted: (_) => _validateAndSyncFromInputs(formatValidFields: true),
+          onDecrement: !hasValidationErrors &&
+                  _draftState.humidityLower - 1 >=
+                      SetpointV2Validator.minHumidity
+              ? _decreaseHumidityLower
+              : null,
+          onIncrement: !hasValidationErrors &&
+                  _draftState.humidityLower + 1 <= _draftState.humiditySetpoint
               ? _increaseHumidityLower
               : null,
           decKey: const Key('humidity_lower_dec'),
           incKey: const Key('humidity_lower_inc'),
           valKey: const Key('humidity_lower_val'),
           inputKey: const Key('humidity_lower_input'),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildCahayaCard() {
-    return SetpointCard(
-      isModified: isLightModified,
-      iconWidget: const Icon(
-        Icons.wb_sunny_outlined,
-        size: 24,
-        color: AppColors.primary,
-      ),
-      title: 'Cahaya',
-      children: [
-        SetpointStepperRow(
-          label: 'Setpoint',
-          controller: _lightSetpointController,
-          focusNode: _lightSetpointFocus,
-          unit: 'lux',
-          isDecimal: false,
-          onSubmitted: _commitLightSetpoint,
-          onDecrement:
-              _draftState.lightSetpoint - 100 >= _draftState.lightLower
-                  ? _decreaseLightSetpoint
-                  : null,
-          onIncrement:
-              _draftState.lightSetpoint + 100 <= _draftState.lightUpper
-                  ? _increaseLightSetpoint
-                  : null,
-          decKey: const Key('light_setpoint_dec'),
-          incKey: const Key('light_setpoint_inc'),
-          valKey: const Key('light_setpoint_val'),
-          inputKey: const Key('light_setpoint_input'),
-        ),
-        SetpointStepperRow(
-          label: 'Batas Atas',
-          controller: _lightUpperController,
-          focusNode: _lightUpperFocus,
-          unit: 'lux',
-          isDecimal: false,
-          onSubmitted: _commitLightUpper,
-          onDecrement:
-              _draftState.lightUpper - 100 >= _draftState.lightSetpoint
-                  ? _decreaseLightUpper
-                  : null,
-          onIncrement:
-              _draftState.lightUpper + 100 <= 20000 ? _increaseLightUpper : null,
-          decKey: const Key('light_upper_dec'),
-          incKey: const Key('light_upper_inc'),
-          valKey: const Key('light_upper_val'),
-          inputKey: const Key('light_upper_input'),
-        ),
-        SetpointStepperRow(
-          label: 'Batas Bawah',
-          controller: _lightLowerController,
-          focusNode: _lightLowerFocus,
-          unit: 'lux',
-          isDecimal: false,
-          onSubmitted: _commitLightLower,
-          onDecrement:
-              _draftState.lightLower - 100 >= 0 ? _decreaseLightLower : null,
-          onIncrement:
-              _draftState.lightLower + 100 <= _draftState.lightSetpoint
-                  ? _increaseLightLower
-                  : null,
-          decKey: const Key('light_lower_dec'),
-          incKey: const Key('light_lower_inc'),
-          valKey: const Key('light_lower_val'),
-          inputKey: const Key('light_lower_input'),
         ),
       ],
     );
@@ -2268,86 +2095,114 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
       title: 'Ventilasi (Kipas)',
       children: [
         SetpointStepperRow(
-          label: 'Kecepatan\nIntake',
-          controller: _intakeController,
-          focusNode: _intakeFocus,
+          label: 'Ventilation\nSpeed',
+          controller: _fanVentilationSpeedController,
+          focusNode: _fanVentilationSpeedFocus,
           unit: '%',
           isDecimal: false,
-          onSubmitted: _commitIntakeFan,
-          onDecrement: _draftState.intakeFanSpeed - 5 >= 0
-              ? _decreaseIntakeFan
+          errorText: _validationErrors['fanVentilationSpeed'],
+          onChanged: (_) => _validateAndSyncFromInputs(),
+          onSubmitted: (_) => _validateAndSyncFromInputs(formatValidFields: true),
+          onDecrement: !hasValidationErrors &&
+                  _draftState.fanVentilationSpeed - 5 >=
+                      SetpointV2Validator.minFanSpeed
+              ? _decreaseFanVentilationSpeed
               : null,
-          onIncrement: _draftState.intakeFanSpeed + 5 <= 100
-              ? _increaseIntakeFan
+          onIncrement: !hasValidationErrors &&
+                  _draftState.fanVentilationSpeed + 5 <=
+                      _draftState.fanCoolingSpeed
+              ? _increaseFanVentilationSpeed
               : null,
-          decKey: const Key('intake_dec'),
-          incKey: const Key('intake_inc'),
-          valKey: const Key('intake_val'),
-          inputKey: const Key('intake_input'),
+          decKey: const Key('fan_ventilation_speed_dec'),
+          incKey: const Key('fan_ventilation_speed_inc'),
+          valKey: const Key('fan_ventilation_speed_val'),
+          inputKey: const Key('fan_ventilation_speed_input'),
         ),
         SetpointStepperRow(
-          label: 'Kecepatan\nExhaust',
-          controller: _exhaustController,
-          focusNode: _exhaustFocus,
+          label: 'Cooling\nSpeed',
+          controller: _fanCoolingSpeedController,
+          focusNode: _fanCoolingSpeedFocus,
           unit: '%',
           isDecimal: false,
-          onSubmitted: _commitExhaustFan,
-          onDecrement: _draftState.exhaustFanSpeed - 5 >= 0
-              ? _decreaseExhaustFan
+          errorText: _validationErrors['fanCoolingSpeed'],
+          onChanged: (_) => _validateAndSyncFromInputs(),
+          onSubmitted: (_) => _validateAndSyncFromInputs(formatValidFields: true),
+          onDecrement: !hasValidationErrors &&
+                  _draftState.fanCoolingSpeed - 5 >=
+                      _draftState.fanVentilationSpeed
+              ? _decreaseFanCoolingSpeed
               : null,
-          onIncrement: _draftState.exhaustFanSpeed + 5 <= 100
-              ? _increaseExhaustFan
+          onIncrement: !hasValidationErrors &&
+                  _draftState.fanCoolingSpeed + 5 <=
+                      SetpointV2Validator.maxFanSpeed
+              ? _increaseFanCoolingSpeed
               : null,
-          decKey: const Key('exhaust_dec'),
-          incKey: const Key('exhaust_inc'),
-          valKey: const Key('exhaust_val'),
-          inputKey: const Key('exhaust_input'),
+          decKey: const Key('fan_cooling_speed_dec'),
+          incKey: const Key('fan_cooling_speed_inc'),
+          valKey: const Key('fan_cooling_speed_val'),
+          inputKey: const Key('fan_cooling_speed_input'),
         ),
       ],
     );
   }
 
-  Widget _buildParameterLainnyaCard() {
+  Widget _buildMistMakerSafetyCard() {
     return SetpointCard(
-      isModified: isLainnyaModified,
+      isModified: isMistSafetyModified,
       iconWidget: const Icon(
-        Icons.more_horiz,
+        Icons.shield_outlined,
         size: 24,
-        color: AppColors.lightTextPrimary,
+        color: AppColors.primary,
       ),
-      title: 'Parameter Lainnya',
+      title: 'Mist Maker Safety',
       children: [
         SetpointStepperRow(
-          label: 'Delay Blower',
-          controller: _delayBlowerController,
-          focusNode: _delayBlowerFocus,
-          unit: '%',
+          label: 'Max ON\nDuration',
+          controller: _mistMaxOnController,
+          focusNode: _mistMaxOnFocus,
+          unit: 's',
           isDecimal: false,
-          onSubmitted: _commitDelayBlower,
-          onDecrement:
-              _draftState.blowerDelay - 5 >= 0 ? _decreaseDelayBlower : null,
-          onIncrement:
-              _draftState.blowerDelay + 5 <= 100 ? _increaseDelayBlower : null,
-          decKey: const Key('delay_blower_dec'),
-          incKey: const Key('delay_blower_inc'),
-          valKey: const Key('delay_blower_val'),
-          inputKey: const Key('delay_blower_input'),
+          errorText: _validationErrors['maxOnDurationSeconds'],
+          onChanged: (_) => _validateAndSyncFromInputs(),
+          onSubmitted: (_) => _validateAndSyncFromInputs(formatValidFields: true),
+          onDecrement: !hasValidationErrors &&
+                  _draftState.maxOnDurationSeconds - 5 >=
+                      SetpointV2Validator.minMistMaxOnSeconds
+              ? _decreaseMistMaxOn
+              : null,
+          onIncrement: !hasValidationErrors &&
+                  _draftState.maxOnDurationSeconds + 5 <=
+                      SetpointV2Validator.maxMistMaxOnSeconds
+              ? _increaseMistMaxOn
+              : null,
+          decKey: const Key('mist_max_on_dec'),
+          incKey: const Key('mist_max_on_inc'),
+          valKey: const Key('mist_max_on_val'),
+          inputKey: const Key('mist_max_on_input'),
         ),
         SetpointStepperRow(
-          label: 'setelah\nMist OFF',
-          controller: _mistOffController,
-          focusNode: _mistOffFocus,
-          unit: '%',
+          label: 'Cooldown\nDuration',
+          controller: _mistCooldownController,
+          focusNode: _mistCooldownFocus,
+          unit: 's',
           isDecimal: false,
-          onSubmitted: _commitMistOff,
-          onDecrement:
-              _draftState.mistOff - 5 >= 0 ? _decreaseMistOff : null,
-          onIncrement:
-              _draftState.mistOff + 5 <= 100 ? _increaseMistOff : null,
-          decKey: const Key('mist_off_dec'),
-          incKey: const Key('mist_off_inc'),
-          valKey: const Key('mist_off_val'),
-          inputKey: const Key('mist_off_input'),
+          errorText: _validationErrors['cooldownSeconds'],
+          onChanged: (_) => _validateAndSyncFromInputs(),
+          onSubmitted: (_) => _validateAndSyncFromInputs(formatValidFields: true),
+          onDecrement: !hasValidationErrors &&
+                  _draftState.cooldownSeconds - 5 >=
+                      SetpointV2Validator.minMistCooldownSeconds
+              ? _decreaseMistCooldown
+              : null,
+          onIncrement: !hasValidationErrors &&
+                  _draftState.cooldownSeconds + 5 <=
+                      SetpointV2Validator.maxMistCooldownSeconds
+              ? _increaseMistCooldown
+              : null,
+          decKey: const Key('mist_cooldown_dec'),
+          incKey: const Key('mist_cooldown_inc'),
+          valKey: const Key('mist_cooldown_val'),
+          inputKey: const Key('mist_cooldown_input'),
         ),
       ],
     );
@@ -2355,9 +2210,10 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
 
   Widget _buildVentilationDefaultsCard() {
     return VentilationDefaultsCard(
-      intakeFanSpeed: _savedIntakeDefault,
-      exhaustFanSpeed: _savedExhaustDefault,
-      blowerDelaySeconds: _savedBlowerDelaySeconds,
+      fanVentilationSpeed: _savedState.fanVentilationSpeed,
+      fanCoolingSpeed: _savedState.fanCoolingSpeed,
+      maxOnDurationSeconds: _savedState.maxOnDurationSeconds,
+      cooldownSeconds: _savedState.cooldownSeconds,
     );
   }
 }

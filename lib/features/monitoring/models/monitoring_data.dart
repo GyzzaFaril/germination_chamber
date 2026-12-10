@@ -1,11 +1,14 @@
 /// Titik data telemetri historis untuk chart monitoring
+/// Mendukung nilai nullable (`null` = sensor tidak tersedia/invalid pada bucket waktu tersebut,
+/// berbeda dari `0.0` yang merupakan hasil pengukuran numerik nol yang sah).
 class TelemetryPoint {
   final String timeLabel;
-  final double temperature;
-  final double humidity;
-  final double light;
+  final double? temperature;
+  final double? humidity;
+  final double? light;
   final double lightSetpoint;
-  final double waterLevel;
+  final double? waterLevel;
+  final int? soilMoistureRaw;
 
   const TelemetryPoint({
     required this.timeLabel,
@@ -13,7 +16,8 @@ class TelemetryPoint {
     required this.humidity,
     required this.light,
     this.lightSetpoint = 7000.0,
-    required this.waterLevel,
+    this.waterLevel,
+    this.soilMoistureRaw,
   });
 }
 
@@ -24,13 +28,15 @@ class SensorReadingRow {
   final String humidity;
   final String light;
   final String waterLevel;
+  final String soilMoisture;
 
   const SensorReadingRow({
     required this.time,
     required this.temperature,
     required this.humidity,
     required this.light,
-    required this.waterLevel,
+    this.waterLevel = '--',
+    this.soilMoisture = '--',
   });
 }
 
@@ -56,6 +62,7 @@ class MonitoringDeviceModel {
   final CurrentSensorMetric temperature;
   final CurrentSensorMetric humidity;
   final CurrentSensorMetric light;
+  final CurrentSensorMetric soilMoisture;
   final CurrentSensorMetric waterLevel;
   final List<SensorReadingRow> latestReadings;
   final List<TelemetryPoint> Function(String period) getTelemetryPoints;
@@ -66,10 +73,17 @@ class MonitoringDeviceModel {
     required this.temperature,
     required this.humidity,
     required this.light,
+    CurrentSensorMetric? soilMoisture,
     required this.waterLevel,
     required this.latestReadings,
     required this.getTelemetryPoints,
-  });
+  }) : soilMoisture = soilMoisture ??
+            const CurrentSensorMetric(
+              label: 'Soil Moisture',
+              value: '--',
+              unit: 'ADC',
+              status: 'Uncalibrated',
+            );
 
   /// Kompatibilitas alias untuk pemanggil lama
   String get deviceId => slaveKey;

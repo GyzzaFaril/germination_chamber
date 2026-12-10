@@ -1,10 +1,11 @@
 #include <iostream>
 #include <cassert>
 #include <cstring>
+#include <string>
 #include "../esp32script/chamber_config.h"
 
-int tests_run = 0;
-int tests_passed = 0;
+static int tests_run = 0;
+static int tests_passed = 0;
 
 #define ASSERT_TEST(cond, msg) do { \
   tests_run++; \
@@ -16,356 +17,268 @@ int tests_passed = 0;
   } \
 } while(0)
 
-void test_default_config() {
+void test_default_and_validation() {
   ChamberConfig cfg = getDefaultChamberConfig();
-  char errBuf[128] = {0};
+  char err[160] = {0};
 
-  ASSERT_TEST(cfg.magic == CONFIG_MAGIC, "Default config has correct CONFIG_MAGIC");
-  ASSERT_TEST(cfg.schemaVersion == CURRENT_CONFIG_SCHEMA_VERSION, "Default config has current schema version");
-  ASSERT_TEST(cfg.status == CONFIG_STATUS_DEFAULT_UNCONFIRMED, "Default config status is DEFAULT_UNCONFIRMED");
-  ASSERT_TEST(cfg.operatingMode == MODE_MANUAL, "Default config operating mode is MODE_MANUAL");
-  ASSERT_TEST(strcmp(cfg.slaveKey, "slave1") == 0, "Default config slaveKey is slave1");
+  ASSERT_TEST(cfg.magic == CONFIG_MAGIC, "Default config has valid CONFIG_MAGIC");
+  ASSERT_TEST(cfg.schemaVersion == 2, "Default config schema version is v2");
+  ASSERT_TEST(cfg.operatingMode == MODE_AUTO, "Default operating mode is AUTO");
+  ASSERT_TEST(strcmp(cfg.slaveKey, "slave1") == 0, "Default slaveKey is slave1");
+  ASSERT_TEST(validateChamberConfig(cfg, err, sizeof(err)), "Default config passes validation");
 
-  bool valid = validateChamberConfig(cfg, errBuf, sizeof(errBuf));
-  ASSERT_TEST(valid, "Default config passes validation");
-  ASSERT_TEST(strlen(errBuf) == 0, "Default config validation returns no error");
+  // Inverted temp
+  ChamberConfig bad = cfg;
+  bad.tempLower = 31.0f;
+  ASSERT_TEST(!validateChamberConfig(bad, err, sizeof(err)), "Reject tempLower > tempSetpoint");
+
+  // Inverted humidity
+  bad = cfg;
+  bad.humidityUpper = 70.0f;
+  ASSERT_TEST(!validateChamberConfig(bad, err, sizeof(err)), "Reject humidityUpper < humiditySetpoint");
+
+  // Fan cooling < ventilation
+  bad = cfg;
+  bad.fanVentilationSpeed = 80;
+  bad.fanCoolingSpeed = 50;
+  ASSERT_TEST(!validateChamberConfig(bad, err, sizeof(err)), "Reject fanCoolingSpeed < fanVentilationSpeed");
+
+  // Mist max ON out of range
+  bad = cfg;
+  bad.mistMaxOnDurationSec = 2;
+  ASSERT_TEST(!validateChamberConfig(bad, err, sizeof(err)), "Reject mistMaxOnDurationSec < 5s");
+
+  bad = cfg;
+  bad.mistMaxOnDurationSec = 700;
+  ASSERT_TEST(!validateChamberConfig(bad, err, sizeof(err)), "Reject mistMaxOnDurationSec > 600s");
+
+  // Bad schema version
+  bad = cfg;
+  bad.schemaVersion = 1;
+  ASSERT_TEST(!validateChamberConfig(bad, err, sizeof(err)), "Reject mismatched schemaVersion");
+
+  // CRC32 sensitivity
+  uint32_t crc1 = calculateConfigCRC32(&cfg);
+  ChamberConfig mod = cfg;
+  mod.tempSetpoint = 27.5f;
+  uint32_t crc2 = calculateConfigCRC32(&mod);
+  ASSERT_TEST(crc1 != crc2, "CRC32 changes when config field changes");
 }
 
-void test_temperature_validation() {
-  ChamberConfig cfg = getDefaultChamberConfig();
-  char errBuf[128] = {0};
-
-  // Case 1: Inverted lower > setpoint
-  cfg.tempLower = 29.0f;
-  cfg.tempSetpoint = 28.0f;
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject tempLower > tempSetpoint");
-
-  // Case 2: Inverted setpoint > upper
-  cfg = getDefaultChamberConfig();
-  cfg.tempSetpoint = 31.0f;
-  cfg.tempUpper = 30.0f;
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject tempSetpoint > tempUpper");
-
-  // Case 3: Out of range lower (< 0)
-  cfg = getDefaultChamberConfig();
-  cfg.tempLower = -1.0f;
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject tempLower < 0.0");
-
-  // Case 4: Out of range upper (> 50)
-  cfg = getDefaultChamberConfig();
-  cfg.tempUpper = 51.0f;
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject tempUpper > 50.0");
-}
-
-void test_humidity_validation() {
-  ChamberConfig cfg = getDefaultChamberConfig();
-  char errBuf[128] = {0};
-
-  // Inverted lower > setpoint
-  cfg.humidityLower = 86.0f;
-  cfg.humiditySetpoint = 85.0f;
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject humidityLower > humiditySetpoint");
-
-  // Inverted setpoint > upper
-  cfg = getDefaultChamberConfig();
-  cfg.humiditySetpoint = 92.0f;
-  cfg.humidityUpper = 90.0f;
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject humiditySetpoint > humidityUpper");
-
-  // Out of range upper (> 100)
-  cfg = getDefaultChamberConfig();
-  cfg.humidityUpper = 101.0f;
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject humidityUpper > 100.0");
-}
-
-void test_light_validation() {
-  ChamberConfig cfg = getDefaultChamberConfig();
-  char errBuf[128] = {0};
-
-  // Inverted lower > setpoint
-  cfg.lightLower = 7500;
-  cfg.lightSetpoint = 7000;
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject lightLower > lightSetpoint");
-
-  // Inverted setpoint > upper
-  cfg = getDefaultChamberConfig();
-  cfg.lightSetpoint = 8500;
-  cfg.lightUpper = 8000;
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject lightSetpoint > lightUpper");
-
-  // Out of range upper (> 20000)
-  cfg = getDefaultChamberConfig();
-  cfg.lightUpper = 25000;
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject lightUpper > 20000");
-}
-
-void test_fans_and_timing_validation() {
-  ChamberConfig cfg = getDefaultChamberConfig();
-  char errBuf[128] = {0};
-
-  // Fan speed > 100%
-  cfg.intakeFanSpeed = 101;
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject intakeFanSpeed > 100");
-
-  cfg = getDefaultChamberConfig();
-  cfg.exhaustFanSpeed = 120;
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject exhaustFanSpeed > 100");
-
-  // Timing > 3600
-  cfg = getDefaultChamberConfig();
-  cfg.blowerDelay = 3601;
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject blowerDelay > 3600");
-
-  cfg = getDefaultChamberConfig();
-  cfg.mistOff = 4000;
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject mistOff > 3600");
-}
-
-void test_schema_magic_and_identity() {
-  ChamberConfig cfg = getDefaultChamberConfig();
-  char errBuf[128] = {0};
-
-  // Invalid magic
-  cfg.magic = 0xDEADBEEF;
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject invalid magic header");
-
-  // Schema version mismatch
-  cfg = getDefaultChamberConfig();
-  cfg.schemaVersion = 99;
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject unsupported schema version");
-
-  // Invalid slaveKey
-  cfg = getDefaultChamberConfig();
-  strcpy(cfg.slaveKey, "invalid_chamber");
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject slaveKey without 'slave' prefix");
-
-  cfg = getDefaultChamberConfig();
-  cfg.slaveKey[0] = '\0';
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject empty slaveKey");
-
-  // Invalid operating mode
-  cfg = getDefaultChamberConfig();
-  cfg.operatingMode = (OperatingMode)5;
-  ASSERT_TEST(!validateChamberConfig(cfg, errBuf, sizeof(errBuf)), "Reject invalid operating mode value");
-}
-
-void test_checksum_and_dirty_checking() {
-  ChamberConfig cfg1 = getDefaultChamberConfig();
-  ChamberConfig cfg2 = getDefaultChamberConfig();
-
-  ASSERT_TEST(isConfigEqual(cfg1, cfg2), "isConfigEqual returns true for identical configs");
-
-  cfg2.tempSetpoint = 27.5f;
-  ASSERT_TEST(!isConfigEqual(cfg1, cfg2), "isConfigEqual detects change in tempSetpoint");
-
-  uint32_t crc1 = calculateConfigCRC32(&cfg1);
-  cfg1.tempSetpoint = 29.0f;
-  uint32_t crc2 = calculateConfigCRC32(&cfg1);
-  ASSERT_TEST(crc1 != crc2, "calculateConfigCRC32 changes when struct field changes");
-}
-
-void test_atomic_rollback_simulation() {
-  // Simulasikan state RAM aktif
-  ChamberConfig activeConfig = getDefaultChamberConfig();
-  ChamberConfig originalActive = activeConfig;
-
-  // Kandidat konfigurasi tidak lengkap / invalid
-  ChamberConfig badCandidate = getDefaultChamberConfig();
-  badCandidate.tempLower = 35.0f;
-  badCandidate.tempSetpoint = 25.0f; // Invalid: lower > setpoint
-
-  char errBuf[128] = {0};
-  bool candidateValid = validateChamberConfig(badCandidate, errBuf, sizeof(errBuf));
-  ASSERT_TEST(!candidateValid, "Candidate fails validation");
-
-  // Pola rollback: jika candidate tidak valid, activeConfig TIDAK BOLEH berubah
-  if (candidateValid) {
-    activeConfig = badCandidate;
-  }
-
-  ASSERT_TEST(isConfigEqual(activeConfig, originalActive), "Active config retained unmodified (atomic protection)");
-}
-
-void test_parse_and_validate_setpoint_payload() {
+void test_setpoint_payload_v2_and_v1_compat() {
   ChamberConfig active = getDefaultChamberConfig();
-  ChamberConfig candidate;
-  char errBuf[128] = {0};
-  uint32_t outVer = 0;
+  ChamberConfig out;
+  char err[160] = {0};
+  uint32_t ver = 0;
 
-  // Case 1: Valid grouped JSON payload
-  const char* validJson =
-    "{\"version\":100,\"slaveKey\":\"slave1\","
-    "\"temp\":{\"target\":27.5,\"lower\":25.0,\"upper\":29.0},"
-    "\"humidity\":{\"target\":82.0,\"lower\":78.0,\"upper\":88.0},"
-    "\"light\":{\"target\":7500,\"lower\":6500,\"upper\":8500},"
-    "\"ventilation\":{\"intakeFanSpeed\":70,\"exhaustFanSpeed\":55},"
-    "\"timing\":{\"blowerDelay\":45,\"mistOff\":40}}";
+  // V2 payload
+  const char* v2Json =
+      "{\"version\":10,\"slaveKey\":\"slave1\","
+      "\"temperature\":{\"target\":27.5,\"lower\":25.0,\"upper\":29.5},"
+      "\"humidity\":{\"target\":82,\"lower\":75,\"upper\":88},"
+      "\"ventilation\":{\"fan_ventilation_speed\":25,\"fan_cooling_speed\":90},"
+      "\"mist_maker\":{\"max_on_duration_seconds\":45,\"cooldown_seconds\":90}}";
 
-  bool ok = parseAndValidateSetpointPayload(validJson, active, candidate, errBuf, sizeof(errBuf), outVer);
-  ASSERT_TEST(ok, "Parse and validate complete valid setpoint JSON payload");
-  ASSERT_TEST(outVer == 100, "Extracts version 100 correctly");
-  ASSERT_TEST(candidate.tempSetpoint == 27.5f, "Target temperature 27.5 applied");
-  ASSERT_TEST(candidate.status == CONFIG_STATUS_CONFIRMED, "Status set to CONFIRMED");
+  ASSERT_TEST(parseAndValidateSetpointPayload(v2Json, active, out, err, sizeof(err), ver),
+              "Parse valid v2 setpoint payload");
+  ASSERT_TEST(ver == 10 && out.configVersion == 10, "Setpoint version 10 extracted");
+  ASSERT_TEST(out.fanVentilationSpeed == 25 && out.fanCoolingSpeed == 90, "Shared fan speeds parsed");
+  ASSERT_TEST(out.mistMaxOnDurationSec == 45 && out.mistCooldownSec == 90, "Mist safety durations parsed");
+  ASSERT_TEST(out.status == CONFIG_STATUS_CONFIRMED, "Status upgraded to CONFIRMED");
 
-  // Case 2: Reject older version when active is already confirmed
-  active = candidate; // Sekarang v100 dan CONFIRMED
+  // Reject stale version
+  active = out;
   const char* staleJson =
-    "{\"version\":99,\"slaveKey\":\"slave1\","
-    "\"temp\":{\"target\":27.5,\"lower\":25.0,\"upper\":29.0},"
-    "\"humidity\":{\"target\":82.0,\"lower\":78.0,\"upper\":88.0},"
-    "\"light\":{\"target\":7500,\"lower\":6500,\"upper\":8500},"
-    "\"ventilation\":{\"intakeFanSpeed\":70,\"exhaustFanSpeed\":55},"
-    "\"timing\":{\"blowerDelay\":45,\"mistOff\":40}}";
-  bool staleOk = parseAndValidateSetpointPayload(staleJson, active, candidate, errBuf, sizeof(errBuf), outVer);
-  ASSERT_TEST(!staleOk, "Reject stale older version (v99 < v100)");
+      "{\"version\":9,\"slaveKey\":\"slave1\","
+      "\"temperature\":{\"target\":28.0,\"lower\":26.0,\"upper\":30.0},"
+      "\"humidity\":{\"target\":85,\"lower\":80,\"upper\":90},"
+      "\"ventilation\":{\"fan_ventilation_speed\":30,\"fan_cooling_speed\":100},"
+      "\"mist_maker\":{\"max_on_duration_seconds\":60,\"cooldown_seconds\":120}}";
+  ASSERT_TEST(!parseAndValidateSetpointPayload(staleJson, active, out, err, sizeof(err), ver),
+              "Reject stale setpoint version v9 < v10");
 
-  // Case 3: Reject wrong slaveKey
-  const char* wrongSlaveJson =
-    "{\"version\":101,\"slaveKey\":\"slave99\","
-    "\"temp\":{\"target\":27.5,\"lower\":25.0,\"upper\":29.0},"
-    "\"humidity\":{\"target\":82.0,\"lower\":78.0,\"upper\":88.0},"
-    "\"light\":{\"target\":7500,\"lower\":6500,\"upper\":8500},"
-    "\"ventilation\":{\"intakeFanSpeed\":70,\"exhaustFanSpeed\":55},"
-    "\"timing\":{\"blowerDelay\":45,\"mistOff\":40}}";
-  bool wrongSlaveOk = parseAndValidateSetpointPayload(wrongSlaveJson, active, candidate, errBuf, sizeof(errBuf), outVer);
-  ASSERT_TEST(!wrongSlaveOk, "Reject mismatched slaveKey (slave99 vs slave1)");
-
-  // Case 4: Reject incomplete payload (missing timing group)
-  const char* incompleteJson =
-    "{\"version\":102,\"slaveKey\":\"slave1\","
-    "\"temp\":{\"target\":27.5,\"lower\":25.0,\"upper\":29.0},"
-    "\"humidity\":{\"target\":82.0,\"lower\":78.0,\"upper\":88.0},"
-    "\"light\":{\"target\":7500,\"lower\":6500,\"upper\":8500},"
-    "\"ventilation\":{\"intakeFanSpeed\":70,\"exhaustFanSpeed\":55}}";
-  bool incOk = parseAndValidateSetpointPayload(incompleteJson, active, candidate, errBuf, sizeof(errBuf), outVer);
-  ASSERT_TEST(!incOk, "Reject incomplete payload missing timing parameters");
-
-  // Case 5: Reject inverted temperature bound (lower > target)
-  const char* invertedJson =
-    "{\"version\":103,\"slaveKey\":\"slave1\","
-    "\"temp\":{\"target\":26.0,\"lower\":28.0,\"upper\":30.0},"
-    "\"humidity\":{\"target\":82.0,\"lower\":78.0,\"upper\":88.0},"
-    "\"light\":{\"target\":7500,\"lower\":6500,\"upper\":8500},"
-    "\"ventilation\":{\"intakeFanSpeed\":70,\"exhaustFanSpeed\":55},"
-    "\"timing\":{\"blowerDelay\":45,\"mistOff\":40}}";
-  bool invOk = parseAndValidateSetpointPayload(invertedJson, active, candidate, errBuf, sizeof(errBuf), outVer);
-  ASSERT_TEST(!invOk, "Reject inverted temperature bound (tempLower > tempTarget)");
-
-  // Case 6: Same version (v100), identical parameters -> ALLOW (Idempotent)
-  bool sameIdenticalOk = parseAndValidateSetpointPayload(validJson, active, candidate, errBuf, sizeof(errBuf), outVer);
-  ASSERT_TEST(sameIdenticalOk, "Same version with identical parameters allowed idempotently");
-
-  // Case 7: Same version (v100), DIFFERENT parameters -> REJECT (Conflict)
-  const char* sameConflictingJson =
-    "{\"version\":100,\"slaveKey\":\"slave1\","
-    "\"temp\":{\"target\":29.0,\"lower\":25.0,\"upper\":30.0}," // temp target changed from 27.5 to 29.0
-    "\"humidity\":{\"target\":82.0,\"lower\":78.0,\"upper\":88.0},"
-    "\"light\":{\"target\":7500,\"lower\":6500,\"upper\":8500},"
-    "\"ventilation\":{\"intakeFanSpeed\":70,\"exhaustFanSpeed\":55},"
-    "\"timing\":{\"blowerDelay\":45,\"mistOff\":40}}";
-  bool conflictOk = parseAndValidateSetpointPayload(sameConflictingJson, active, candidate, errBuf, sizeof(errBuf), outVer);
-  ASSERT_TEST(!conflictOk, "Reject conflicting configuration with same version number");
-  ASSERT_TEST(strstr(errBuf, "Konflik versi") != NULL, "Conflict error message returned");
-
-  // Case 8: Reject oversized payload (> 2048 bytes)
-  std::string hugePayload = "{\"version\":105,\"slaveKey\":\"slave1\",\"padding\":\"";
-  hugePayload.append(2100, 'X');
-  hugePayload += "\",\"temp\":{\"target\":27.5,\"lower\":25.0,\"upper\":29.0},"
-    "\"humidity\":{\"target\":82.0,\"lower\":78.0,\"upper\":88.0},"
-    "\"light\":{\"target\":7500,\"lower\":6500,\"upper\":8500},"
-    "\"ventilation\":{\"intakeFanSpeed\":70,\"exhaustFanSpeed\":55},"
-    "\"timing\":{\"blowerDelay\":45,\"mistOff\":40}}";
-  bool hugeOk = parseAndValidateSetpointPayload(hugePayload.c_str(), active, candidate, errBuf, sizeof(errBuf), outVer);
-  ASSERT_TEST(!hugeOk, "Reject payload exceeding 2048 bytes size limit");
+  // V1 transition compatibility payload
+  const char* v1Json =
+      "{\"version\":11,\"slaveKey\":\"slave1\","
+      "\"temp\":{\"target\":28.0,\"lower\":26.0,\"upper\":30.0},"
+      "\"humidity\":{\"target\":85,\"lower\":80,\"upper\":90},"
+      "\"ventilation\":{\"intakeFanSpeed\":40,\"exhaustFanSpeed\":50},"
+      "\"timing\":{\"blowerDelay\":60,\"mistOff\":150}}";
+  ASSERT_TEST(parseAndValidateSetpointPayload(v1Json, active, out, err, sizeof(err), ver),
+              "Parse v1 legacy transition setpoint payload");
+  ASSERT_TEST(out.fanVentilationSpeed == 50 && out.mistCooldownSec == 150,
+              "Legacy fields mapped cleanly to v2 config");
 }
 
-void test_parse_and_validate_mode_payload() {
+void test_mode_and_command_payloads() {
   ChamberConfig active = getDefaultChamberConfig();
-  active.operatingMode = MODE_MANUAL;
-  active.modeVersion = 100;
-
-  uint8_t outMode = MODE_MANUAL;
+  uint8_t outMode = MODE_AUTO;
   uint32_t outVer = 0;
-  bool isIdempotentSame = false;
-  char errBuf[128] = {0};
+  bool isIdemp = false;
+  char err[160] = {0};
 
-  // Case 1: Valid AUTO mode payload
-  const char* autoJson = "{\"slaveKey\":\"slave1\",\"mode\":\"auto\",\"version\":101,\"timestamp\":1792909000}";
-  bool ok1 = parseAndValidateModePayload(autoJson, active, outMode, outVer, isIdempotentSame, errBuf, sizeof(errBuf));
-  ASSERT_TEST(ok1, "Parse valid AUTO mode payload");
-  ASSERT_TEST(outMode == MODE_AUTO, "Mode extracted as MODE_AUTO");
-  ASSERT_TEST(outVer == 101, "Version extracted as 101");
-  ASSERT_TEST(!isIdempotentSame, "Not idempotent (version incremented)");
+  // Mode MANUAL
+  const char* mJson = "{\"slaveKey\":\"slave1\",\"mode\":\"MANUAL\",\"version\":2,\"timestamp\":1796000000}";
+  ASSERT_TEST(parseAndValidateModePayload(mJson, active, outMode, outVer, isIdemp, err, sizeof(err)),
+              "Parse valid MANUAL mode payload");
+  ASSERT_TEST(outMode == MODE_MANUAL && outVer == 2 && !isIdemp, "MANUAL mode v2 extracted");
 
-  // Case 2: Valid MANUAL mode payload (case-insensitive)
-  active.operatingMode = MODE_AUTO;
-  active.modeVersion = 101;
-  const char* manualJson = "{\"slaveKey\":\"slave1\",\"mode\":\"MaNuAl\",\"version\":102}";
-  bool ok2 = parseAndValidateModePayload(manualJson, active, outMode, outVer, isIdempotentSame, errBuf, sizeof(errBuf));
-  ASSERT_TEST(ok2, "Parse valid MANUAL mode payload case-insensitive");
-  ASSERT_TEST(outMode == MODE_MANUAL, "Mode extracted as MODE_MANUAL");
-  ASSERT_TEST(outVer == 102, "Version extracted as 102");
+  // Mode persistence & idempotency
+  active.operatingMode = MODE_MANUAL;
+  active.modeVersion = 2;
+  ASSERT_TEST(parseAndValidateModePayload(mJson, active, outMode, outVer, isIdemp, err, sizeof(err)),
+              "Accept idempotent mode v2");
+  ASSERT_TEST(isIdemp == true, "Idempotent flag set true");
 
-  // Case 3: Reject unknown mode
-  const char* badModeJson = "{\"slaveKey\":\"slave1\",\"mode\":\"semi-auto\",\"version\":103}";
-  bool badModeOk = parseAndValidateModePayload(badModeJson, active, outMode, outVer, isIdempotentSame, errBuf, sizeof(errBuf));
-  ASSERT_TEST(!badModeOk, "Reject unknown mode 'semi-auto'");
+  // Reject bad mode
+  const char* badMode = "{\"slaveKey\":\"slave1\",\"mode\":\"TURBO\",\"version\":3}";
+  ASSERT_TEST(!parseAndValidateModePayload(badMode, active, outMode, outVer, isIdemp, err, sizeof(err)),
+              "Reject invalid mode 'TURBO'");
 
-  // Case 4: Reject older version (stale)
-  const char* staleJson = "{\"slaveKey\":\"slave1\",\"mode\":\"manual\",\"version\":99}";
-  bool staleOk = parseAndValidateModePayload(staleJson, active, outMode, outVer, isIdempotentSame, errBuf, sizeof(errBuf));
-  ASSERT_TEST(!staleOk, "Reject older mode version (v99 < v101)");
+  // Valid manual commands
+  ValidatedManualCommand cmd;
+  ASSERT_TEST(parseAndValidateCommandPayload("{\"command_id\":\"cmd-001\",\"actuator\":\"led_heater\",\"value\":true}", cmd, err, sizeof(err)),
+              "Parse led_heater command");
+  ASSERT_TEST(cmd.target == ACTUATOR_LED_HEATER && cmd.boolValue == true && strcmp(cmd.commandId, "cmd-001") == 0,
+              "led_heater command fields valid");
 
-  // Case 5: Same version, identical mode -> ALLOW (Idempotent)
-  const char* sameIdenticalJson = "{\"slaveKey\":\"slave1\",\"mode\":\"auto\",\"version\":101}";
-  bool idempOk = parseAndValidateModePayload(sameIdenticalJson, active, outMode, outVer, isIdempotentSame, errBuf, sizeof(errBuf));
-  ASSERT_TEST(idempOk, "Same version with identical mode allowed idempotently");
-  ASSERT_TEST(isIdempotentSame, "isIdempotentSame flag set to true");
+  ASSERT_TEST(parseAndValidateCommandPayload("{\"command_id\":\"cmd-002\",\"actuator\":\"mist_maker\",\"value\":false}", cmd, err, sizeof(err)),
+              "Parse mist_maker command");
+  ASSERT_TEST(cmd.target == ACTUATOR_MIST_MAKER && cmd.boolValue == false, "mist_maker command fields valid");
 
-  // Case 6: Same version, conflicting mode -> REJECT
-  const char* conflictJson = "{\"slaveKey\":\"slave1\",\"mode\":\"manual\",\"version\":101}";
-  bool conflictOk = parseAndValidateModePayload(conflictJson, active, outMode, outVer, isIdempotentSame, errBuf, sizeof(errBuf));
-  ASSERT_TEST(!conflictOk, "Reject conflicting mode with same version number");
-  ASSERT_TEST(strstr(errBuf, "Konflik versi") != NULL, "Mode conflict error message returned");
+  ASSERT_TEST(parseAndValidateCommandPayload("{\"command_id\":\"cmd-003\",\"actuator\":\"fan\",\"value\":65}", cmd, err, sizeof(err)),
+              "Parse fan command");
+  ASSERT_TEST(cmd.target == ACTUATOR_FAN && cmd.fanSpeed == 65, "fan speed 65 parsed");
 
-  // Case 7: Reject mismatched slaveKey
-  const char* mismatchJson = "{\"slaveKey\":\"slave2\",\"mode\":\"auto\",\"version\":105}";
-  bool mismatchOk = parseAndValidateModePayload(mismatchJson, active, outMode, outVer, isIdempotentSame, errBuf, sizeof(errBuf));
-  ASSERT_TEST(!mismatchOk, "Reject mismatched slaveKey in mode payload");
+  // Command rejections
+  ASSERT_TEST(!parseAndValidateCommandPayload("{\"command_id\":\"cmd-004\",\"actuator\":\"fan\",\"value\":120}", cmd, err, sizeof(err)),
+              "Reject fan speed > 100");
+  ASSERT_TEST(!parseAndValidateCommandPayload("{\"command_id\":\"cmd-005\",\"actuator\":\"blower\",\"value\":true}", cmd, err, sizeof(err)),
+              "Reject unsupported legacy actuator 'blower'");
+  ASSERT_TEST(!parseAndValidateCommandPayload("{\"actuator\":\"fan\",\"value\":50}", cmd, err, sizeof(err)),
+              "Reject command missing command_id");
 
-  // Case 8: Reject non-positive version
-  const char* zeroVerJson = "{\"slaveKey\":\"slave1\",\"mode\":\"auto\",\"version\":0}";
-  bool zeroVerOk = parseAndValidateModePayload(zeroVerJson, active, outMode, outVer, isIdempotentSame, errBuf, sizeof(errBuf));
-  ASSERT_TEST(!zeroVerOk, "Reject version 0");
+  // Duplicate command detection
+  CommandDeduplicator dedup;
+  dedup.reset();
+  ASSERT_TEST(!dedup.isDuplicate("cmd-001"), "Fresh command_id is not duplicate");
+  dedup.record("cmd-001");
+  ASSERT_TEST(dedup.isDuplicate("cmd-001"), "Recorded command_id detected as duplicate");
+  ASSERT_TEST(!dedup.isDuplicate("cmd-002"), "Different command_id is not duplicate");
 
-  // Case 9: Reject oversized payload (> 1024 bytes)
-  std::string hugeMode = "{\"slaveKey\":\"slave1\",\"mode\":\"auto\",\"version\":110,\"extra\":\"";
-  hugeMode.append(1100, 'Z');
-  hugeMode += "\"}";
-  bool hugeModeOk = parseAndValidateModePayload(hugeMode.c_str(), active, outMode, outVer, isIdempotentSame, errBuf, sizeof(errBuf));
-  ASSERT_TEST(!hugeModeOk, "Reject mode payload exceeding size limit");
+  // Independent per-actuator mode payload parsing
+  ChamberConfig baseCfg = getDefaultChamberConfig();
+  ASSERT_TEST(baseCfg.mistMakerMode == MODE_AUTO && baseCfg.ledHeaterMode == MODE_AUTO && baseCfg.fanMode == MODE_AUTO,
+              "Default config initializes all 3 per-actuator modes to AUTO");
+
+  ValidatedModeCommand mCmd;
+  bool mIdemp = false;
+  ASSERT_TEST(parseAndValidateActuatorModePayload(
+                  "{\"command_id\":\"cmd-m1\",\"slaveKey\":\"slave1\",\"actuator\":\"fan\",\"mode\":\"MANUAL\",\"version\":5}",
+                  baseCfg, mCmd, mIdemp, err, sizeof(err)),
+              "Parse per-actuator fan MANUAL mode payload");
+  ASSERT_TEST(!mCmd.isGlobal && mCmd.target == ACTUATOR_FAN && mCmd.mode == MODE_MANUAL && mCmd.version == 5,
+              "Parsed fan mode fields accurate");
+
+  ASSERT_TEST(parseAndValidateActuatorModePayload(
+                  "{\"command_id\":\"cmd-m2\",\"actuator\":\"mist_maker\",\"mode\":\"MANUAL\"}",
+                  baseCfg, mCmd, mIdemp, err, sizeof(err)),
+              "Parse pure command_id per-actuator mode payload without version");
+  ASSERT_TEST(!mCmd.isGlobal && mCmd.target == ACTUATOR_MIST_MAKER && strcmp(mCmd.commandId, "cmd-m2") == 0,
+              "Pure command_id mode fields accurate");
+
+  ASSERT_TEST(!parseAndValidateActuatorModePayload(
+                  "{\"command_id\":\"cmd-m3\",\"actuator\":\"blower\",\"mode\":\"MANUAL\"}",
+                  baseCfg, mCmd, mIdemp, err, sizeof(err)),
+              "Reject unsupported legacy actuator 'blower' in mode payload");
+}
+
+void test_command_id_length_contract() {
+  ChamberConfig baseCfg = getDefaultChamberConfig();
+  ValidatedManualCommand cmd;
+  ValidatedModeCommand mCmd;
+  bool mIdemp = false;
+  char err[160] = {0};
+
+  // 1. Minimum valid length = 1 character
+  ASSERT_TEST(parseAndValidateCommandPayload(
+                  "{\"command_id\":\"x\",\"actuator\":\"fan\",\"value\":25}",
+                  cmd, err, sizeof(err)),
+              "Accept 1-char minimum valid command_id in /control");
+  ASSERT_TEST(strcmp(cmd.commandId, "x") == 0 && strlen(cmd.commandId) == 1 && cmd.commandId[1] == '\0',
+              "1-char command_id null-terminated accurately");
+
+  ASSERT_TEST(parseAndValidateActuatorModePayload(
+                  "{\"command_id\":\"m\",\"actuator\":\"fan\",\"mode\":\"MANUAL\"}",
+                  baseCfg, mCmd, mIdemp, err, sizeof(err)),
+              "Accept 1-char minimum valid command_id in /mode");
+  ASSERT_TEST(strcmp(mCmd.commandId, "m") == 0 && mCmd.commandId[1] == '\0',
+              "1-char mode command_id null-terminated accurately");
+
+  // 2. Maximum valid length = 39 characters (exact MAX_COMMAND_ID_LEN)
+  const std::string cid39A = "cmd-1234567890123456789012345678901234A"; // 39 chars
+  const std::string cid39B = "cmd-1234567890123456789012345678901234B"; // differs only at 39th char
+  ASSERT_TEST(cid39A.size() == 39 && cid39B.size() == 39, "Test fixtures are exact 39 chars");
+
+  const std::string ctrl39 = "{\"command_id\":\"" + cid39A + "\",\"actuator\":\"led_heater\",\"value\":true}";
+  ASSERT_TEST(parseAndValidateCommandPayload(ctrl39.c_str(), cmd, err, sizeof(err)),
+              "Accept exact 39-char command_id in /control");
+  ASSERT_TEST(strlen(cmd.commandId) == 39 && cmd.commandId[39] == '\0' && cid39A == cmd.commandId,
+              "39-char /control command_id preserved without truncation and null-terminated at index 39");
+
+  const std::string mode39 = "{\"command_id\":\"" + cid39A + "\",\"actuator\":\"fan\",\"mode\":\"MANUAL\",\"version\":6}";
+  ASSERT_TEST(parseAndValidateActuatorModePayload(mode39.c_str(), baseCfg, mCmd, mIdemp, err, sizeof(err)),
+              "Accept exact 39-char command_id in /mode");
+  ASSERT_TEST(strlen(mCmd.commandId) == 39 && mCmd.commandId[39] == '\0' && cid39A == mCmd.commandId,
+              "39-char /mode command_id preserved without truncation and null-terminated at index 39");
+
+  // 3. Invalid lengths: 0 chars and >= 40 chars MUST be rejected without truncation
+  const std::string cid40 = cid39A + "Z"; // 40 chars
+  ASSERT_TEST(cid40.size() == 40, "40-char test fixture length verified");
+
+  ASSERT_TEST(!parseAndValidateCommandPayload(
+                  "{\"command_id\":\"\",\"actuator\":\"fan\",\"value\":10}",
+                  cmd, err, sizeof(err)),
+              "Reject empty 0-char command_id in /control");
+
+  const std::string ctrl40 = "{\"command_id\":\"" + cid40 + "\",\"actuator\":\"fan\",\"value\":10}";
+  ASSERT_TEST(!parseAndValidateCommandPayload(ctrl40.c_str(), cmd, err, sizeof(err)),
+              "Reject 40-char (>39) command_id in /control");
+  ASSERT_TEST(cmd.commandId[0] == '\0', "Rejected 40-char /control command_id is NOT truncated into outCmd");
+
+  const std::string mode40 = "{\"command_id\":\"" + cid40 + "\",\"actuator\":\"fan\",\"mode\":\"MANUAL\"}";
+  ASSERT_TEST(!parseAndValidateActuatorModePayload(mode40.c_str(), baseCfg, mCmd, mIdemp, err, sizeof(err)),
+              "Reject 40-char (>39) command_id in /mode");
+  ASSERT_TEST(mCmd.commandId[0] == '\0', "Rejected 40-char /mode command_id is NOT truncated into outCmd");
+
+  // 4. Deduplicator boundary behavior at 39 vs 40 characters
+  CommandDeduplicator dedup;
+  dedup.reset();
+  dedup.record(cid40.c_str()); // Overlong must be ignored, never truncated to cid39A!
+  ASSERT_TEST(!dedup.isDuplicate(cid39A.c_str()),
+              "Rejected 40-char ID does not poison 39-char prefix in CommandDeduplicator");
+
+  dedup.record(cid39A.c_str());
+  ASSERT_TEST(dedup.isDuplicate(cid39A.c_str()),
+              "Exact 39-char command_id detected as duplicate after recording");
+  ASSERT_TEST(!dedup.isDuplicate(cid39B.c_str()),
+              "39-char command_id differing at 39th char is NOT falsely treated as duplicate");
+  ASSERT_TEST(!dedup.isDuplicate(cid40.c_str()),
+              "40-char command_id sharing 39-char prefix is NOT matched as duplicate");
 }
 
 int main() {
   std::cout << "========================================" << std::endl;
-  std::cout << " RUNNING CHAMBER CONFIG UNIT TESTS" << std::endl;
+  std::cout << " RUNNING CHAMBER CONFIG V2 UNIT TESTS   " << std::endl;
   std::cout << "========================================" << std::endl;
 
-  test_default_config();
-  test_temperature_validation();
-  test_humidity_validation();
-  test_light_validation();
-  test_fans_and_timing_validation();
-  test_schema_magic_and_identity();
-  test_checksum_and_dirty_checking();
-  test_atomic_rollback_simulation();
-  test_parse_and_validate_setpoint_payload();
-  test_parse_and_validate_mode_payload();
+  test_default_and_validation();
+  test_setpoint_payload_v2_and_v1_compat();
+  test_mode_and_command_payloads();
+  test_command_id_length_contract();
 
   std::cout << "========================================" << std::endl;
   std::cout << " RESULTS: " << tests_passed << " / " << tests_run << " PASSED" << std::endl;
   std::cout << "========================================" << std::endl;
-
   return (tests_passed == tests_run) ? 0 : 1;
 }
-

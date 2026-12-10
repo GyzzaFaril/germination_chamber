@@ -22,6 +22,11 @@ export interface SetpointResponseDto {
   exhaustFanSpeed: number;
   blowerDelay: number;
   mistOff: number;
+  // Schema v2 hardware fields
+  fanVentilationSpeed?: number;
+  fanCoolingSpeed?: number;
+  maxOnDurationSeconds?: number;
+  cooldownSeconds?: number;
   updatedAt: string;
   syncStatus?: SetpointSyncStatus;
   activeVersion?: number;
@@ -43,12 +48,22 @@ export interface UpdateSetpointDto {
   exhaustFanSpeed?: number;
   blowerDelay?: number;
   mistOff?: number;
+  // Schema v2 hardware fields
+  fanVentilationSpeed?: number;
+  fanCoolingSpeed?: number;
+  maxOnDurationSeconds?: number;
+  cooldownSeconds?: number;
 }
 
 export interface SetpointMqttPayload {
   version: number;
   timestamp: number;
   slaveKey: string;
+  temperature?: {
+    target: number;
+    lower: number;
+    upper: number;
+  };
   temp: {
     target: number;
     lower: number;
@@ -65,8 +80,14 @@ export interface SetpointMqttPayload {
     upper: number;
   };
   ventilation: {
+    fan_ventilation_speed?: number;
+    fan_cooling_speed?: number;
     intakeFanSpeed: number;
     exhaustFanSpeed: number;
+  };
+  mist_maker?: {
+    max_on_duration_seconds: number;
+    cooldown_seconds: number;
   };
   timing: {
     blowerDelay: number;

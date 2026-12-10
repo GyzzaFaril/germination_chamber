@@ -37,8 +37,12 @@ interface SetpointDbRow extends RowDataPacket {
   light_upper: number;
   intake_fan_speed: number;
   exhaust_fan_speed: number;
+  fan_ventilation_speed?: number;
+  fan_cooling_speed?: number;
   blower_delay: number;
   mist_off: number;
+  mist_max_on_duration_sec?: number;
+  mist_cooldown_sec?: number;
   config_version?: number;
   ack_version?: number;
   sync_status?: SetpointSyncStatus;
@@ -343,6 +347,14 @@ export class SetpointsService implements OnModuleInit {
           dto.exhaustFanSpeed !== undefined
             ? Number(dto.exhaustFanSpeed)
             : Number(current.exhaust_fan_speed),
+        fanVentilationSpeed:
+          dto.fanVentilationSpeed !== undefined
+            ? Number(dto.fanVentilationSpeed)
+            : Number(current.fan_ventilation_speed ?? current.intake_fan_speed ?? 30),
+        fanCoolingSpeed:
+          dto.fanCoolingSpeed !== undefined
+            ? Number(dto.fanCoolingSpeed)
+            : Number(current.fan_cooling_speed ?? 100),
         blowerDelay:
           dto.blowerDelay !== undefined
             ? Number(dto.blowerDelay)
@@ -351,6 +363,14 @@ export class SetpointsService implements OnModuleInit {
           dto.mistOff !== undefined
             ? Number(dto.mistOff)
             : Number(current.mist_off),
+        maxOnDurationSeconds:
+          dto.maxOnDurationSeconds !== undefined
+            ? Number(dto.maxOnDurationSeconds)
+            : Number(current.mist_max_on_duration_sec ?? 60),
+        cooldownSeconds:
+          dto.cooldownSeconds !== undefined
+            ? Number(dto.cooldownSeconds)
+            : Number(current.mist_cooldown_sec ?? current.mist_off ?? 120),
       };
 
       // 3. Validasi aturan relasional (lower <= target <= upper)
@@ -417,6 +437,22 @@ export class SetpointsService implements OnModuleInit {
         updateFields.push('mist_off = ?');
         updateValues.push(candidate.mistOff);
       }
+      if (dto.fanVentilationSpeed !== undefined) {
+        updateFields.push('fan_ventilation_speed = ?');
+        updateValues.push(candidate.fanVentilationSpeed);
+      }
+      if (dto.fanCoolingSpeed !== undefined) {
+        updateFields.push('fan_cooling_speed = ?');
+        updateValues.push(candidate.fanCoolingSpeed);
+      }
+      if (dto.maxOnDurationSeconds !== undefined) {
+        updateFields.push('mist_max_on_duration_sec = ?');
+        updateValues.push(candidate.maxOnDurationSeconds);
+      }
+      if (dto.cooldownSeconds !== undefined) {
+        updateFields.push('mist_cooldown_sec = ?');
+        updateValues.push(candidate.cooldownSeconds);
+      }
 
       if (updateFields.length === 0) {
         return this.mapToResponseDto(current);
@@ -458,6 +494,11 @@ export class SetpointsService implements OnModuleInit {
         version,
         timestamp: nowEpoch,
         slaveKey,
+        temperature: {
+          target: candidate.tempSetpoint,
+          lower: candidate.tempLower,
+          upper: candidate.tempUpper,
+        },
         temp: {
           target: candidate.tempSetpoint,
           lower: candidate.tempLower,
@@ -474,8 +515,14 @@ export class SetpointsService implements OnModuleInit {
           upper: candidate.lightUpper,
         },
         ventilation: {
+          fan_ventilation_speed: candidate.fanVentilationSpeed,
+          fan_cooling_speed: candidate.fanCoolingSpeed,
           intakeFanSpeed: candidate.intakeFanSpeed,
           exhaustFanSpeed: candidate.exhaustFanSpeed,
+        },
+        mist_maker: {
+          max_on_duration_seconds: candidate.maxOnDurationSeconds,
+          cooldown_seconds: candidate.cooldownSeconds,
         },
         timing: {
           blowerDelay: candidate.blowerDelay,
@@ -540,6 +587,10 @@ export class SetpointsService implements OnModuleInit {
       'exhaustFanSpeed',
       'blowerDelay',
       'mistOff',
+      'fanVentilationSpeed',
+      'fanCoolingSpeed',
+      'maxOnDurationSeconds',
+      'cooldownSeconds',
     ];
 
     for (const key of Object.keys(dto) as (keyof UpdateSetpointDto)[]) {
@@ -607,10 +658,36 @@ export class SetpointsService implements OnModuleInit {
     if (dto.mistOff !== undefined && (dto.mistOff < 0 || dto.mistOff > 3600)) {
       throw new BadRequestException('mistOff harus berada dalam rentang 0 - 3600 detik');
     }
+
+    // Schema v2 Fan & Mist Maker Safety
+    if (
+      dto.fanVentilationSpeed !== undefined &&
+      (dto.fanVentilationSpeed < 0 || dto.fanVentilationSpeed > 100)
+    ) {
+      throw new BadRequestException('fanVentilationSpeed harus berada dalam rentang 0 - 100 %');
+    }
+    if (
+      dto.fanCoolingSpeed !== undefined &&
+      (dto.fanCoolingSpeed < 0 || dto.fanCoolingSpeed > 100)
+    ) {
+      throw new BadRequestException('fanCoolingSpeed harus berada dalam rentang 0 - 100 %');
+    }
+    if (
+      dto.maxOnDurationSeconds !== undefined &&
+      (dto.maxOnDurationSeconds < 5 || dto.maxOnDurationSeconds > 600)
+    ) {
+      throw new BadRequestException('maxOnDurationSeconds harus berada dalam rentang 5 - 600 detik');
+    }
+    if (
+      dto.cooldownSeconds !== undefined &&
+      (dto.cooldownSeconds < 0 || dto.cooldownSeconds > 3600)
+    ) {
+      throw new BadRequestException('cooldownSeconds harus berada dalam rentang 0 - 3600 detik');
+    }
   }
 
   /**
-   * Validasi aturan relasional (lower <= target <= upper)
+   * Validasi aturan relasional (lower <= target <= upper & fanCooling >= fanVentilation)
    */
   private validateRelationalRules(candidate: {
     tempSetpoint: number;
@@ -622,6 +699,8 @@ export class SetpointsService implements OnModuleInit {
     lightSetpoint: number;
     lightLower: number;
     lightUpper: number;
+    fanVentilationSpeed?: number;
+    fanCoolingSpeed?: number;
   }): void {
     if (candidate.tempLower > candidate.tempSetpoint) {
       throw new BadRequestException(
@@ -653,6 +732,15 @@ export class SetpointsService implements OnModuleInit {
     if (candidate.lightSetpoint > candidate.lightUpper) {
       throw new BadRequestException(
         `Target cahaya (lightSetpoint: ${candidate.lightSetpoint}) tidak boleh lebih besar dari batas atas cahaya (lightUpper: ${candidate.lightUpper})`,
+      );
+    }
+    if (
+      candidate.fanVentilationSpeed !== undefined &&
+      candidate.fanCoolingSpeed !== undefined &&
+      candidate.fanCoolingSpeed < candidate.fanVentilationSpeed
+    ) {
+      throw new BadRequestException(
+        `fanCoolingSpeed (${candidate.fanCoolingSpeed}) tidak boleh lebih rendah dari fanVentilationSpeed (${candidate.fanVentilationSpeed})`,
       );
     }
   }
@@ -700,6 +788,10 @@ export class SetpointsService implements OnModuleInit {
       exhaustFanSpeed: Number(row.exhaust_fan_speed),
       blowerDelay: Number(row.blower_delay),
       mistOff: Number(row.mist_off),
+      fanVentilationSpeed: Number(row.fan_ventilation_speed ?? row.intake_fan_speed ?? 30),
+      fanCoolingSpeed: Number(row.fan_cooling_speed ?? 100),
+      maxOnDurationSeconds: Number(row.mist_max_on_duration_sec ?? 60),
+      cooldownSeconds: Number(row.mist_cooldown_sec ?? row.mist_off ?? 120),
       updatedAt:
         row.updated_at instanceof Date
           ? row.updated_at.toISOString()

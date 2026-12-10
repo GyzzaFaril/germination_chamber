@@ -3,11 +3,14 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:germination_chamber/core/network/api_config.dart';
 import 'package:germination_chamber/core/network/api_result.dart';
 import 'package:germination_chamber/features/device_control/models/actuator_api_models.dart';
 import 'package:germination_chamber/features/device_control/models/device_mode.dart';
 import 'package:germination_chamber/features/device_control/services/actuator_api_service.dart';
 import 'package:germination_chamber/features/device_control/services/device_control_controller.dart';
+import 'package:germination_chamber/features/devices/services/chamber_api_service.dart';
+import 'package:germination_chamber/features/setpoint/services/setpoint_api_service.dart';
 
 const validPostResponseJson = '''
 {
@@ -205,6 +208,7 @@ void main() {
       });
 
       final controller = DeviceControlController.instance;
+      controller.resetToDefault();
       controller.apiService = ActuatorApiService(client: mockClient);
 
       final success = await controller.fetchActuators('slave1');
@@ -219,44 +223,109 @@ void main() {
       expect(state.isLoading, isFalse);
     });
 
-    test('setMistMaker berhasil mengirim perintah dan menetapkan delivery status', () async {
+    test('setMistMaker berhasil mengirim perintah dengan command_id v2 dan menetapkan delivery status', () async {
+      Map<String, dynamic>? capturedBody;
       final mockClient = MockClient((request) async {
-        return http.Response('''
-        {
-          "success": true,
-          "slaveKey": "slave1",
-          "published": true,
-          "message": "Perintah aktuator berhasil disimpan dan dipublikasikan ke broker MQTT.",
-          "commands": {
-            "operatingMode": "auto",
-            "mistMakerMode": "manual",
-            "mistMakerCommand": true,
-            "blowerMode": "auto",
-            "blowerCommand": true,
-            "intakeFanMode": "auto",
-            "intakeFanSpeed": 60,
-            "exhaustFanMode": "auto",
-            "exhaustFanSpeed": 50,
-            "lampu1Command": false,
-            "lampu2Command": false,
-            "lampu3Command": false,
-            "lampu4Command": false,
-            "lampu5Command": false
-          }
-        }
-        ''', 200, headers: {'content-type': 'application/json'});
+        capturedBody = jsonDecode(request.body) as Map<String, dynamic>;
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'slaveKey': 'slave1',
+            'published': true,
+            'commandId': capturedBody?['command_id'],
+            'commandStatus': 'PENDING',
+            'message': 'Perintah aktuator berhasil disimpan dan dipublikasikan ke broker MQTT.',
+            'commands': {
+              'operatingMode': 'manual',
+              'mistMakerMode': 'manual',
+              'mistMakerCommand': true,
+              'blowerMode': 'auto',
+              'blowerCommand': false,
+              'intakeFanMode': 'auto',
+              'intakeFanSpeed': 30,
+              'exhaustFanMode': 'auto',
+              'exhaustFanSpeed': 30,
+              'lampu1Command': false,
+              'lampu2Command': false,
+              'lampu3Command': false,
+              'lampu4Command': false,
+              'lampu5Command': false,
+              'lastCommandId': capturedBody?['command_id'],
+              'lastCommandStatus': 'PENDING',
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
       });
 
       final controller = DeviceControlController.instance;
+      controller.resetToDefault();
       controller.apiService = ActuatorApiService(client: mockClient);
 
       final success = await controller.setMistMaker('slave1', true);
       expect(success, isTrue);
+      expect(capturedBody?['command_id'], isA<String>());
+      expect((capturedBody?['command_id'] as String).startsWith('cmd-'), isTrue);
+      expect(capturedBody?['actuator'], 'mist_maker');
+      expect(capturedBody?['value'], isTrue);
 
       final state = controller.getStateForSlave('slave1');
       expect(state.mistMakerOn, isTrue);
       expect(state.isDelivered, isTrue);
+      expect(state.lastCommandId, capturedBody?['command_id']);
+      expect(state.lastCommandStatus, 'PENDING');
       expect(state.deliveryStatus, contains('berhasil disimpan'));
+    });
+
+    test('[DEF-02] setMistMaker melakukan rollback dan menampilkan error bila status REJECTED', () async {
+      final mockClient = MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        return http.Response(
+          jsonEncode({
+            'success': true,
+            'slaveKey': 'slave1',
+            'published': true,
+            'commandId': body['command_id'],
+            'commandStatus': 'REJECTED',
+            'message': 'Perintah ditolak oleh ESP32',
+            'commands': {
+              'operatingMode': 'manual',
+              'mistMakerMode': 'manual',
+              'mistMakerCommand': false,
+              'blowerMode': 'auto',
+              'blowerCommand': false,
+              'intakeFanMode': 'auto',
+              'intakeFanSpeed': 30,
+              'exhaustFanMode': 'auto',
+              'exhaustFanSpeed': 30,
+              'lampu1Command': false,
+              'lampu2Command': false,
+              'lampu3Command': false,
+              'lampu4Command': false,
+              'lampu5Command': false,
+              'lastCommandId': body['command_id'],
+              'lastCommandStatus': 'REJECTED',
+              'lastCommandError': 'Safety override: Mist Maker dalam masa cooldown',
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      final controller = DeviceControlController.instance;
+      controller.resetToDefault();
+      controller.apiService = ActuatorApiService(client: mockClient);
+
+      final success = await controller.setMistMaker('slave1', true);
+      expect(success, isFalse);
+
+      final state = controller.getStateForSlave('slave1');
+      expect(state.mistMakerOn, isFalse); // Rolled back
+      expect(state.isDelivered, isFalse);
+      expect(state.lastCommandStatus, 'REJECTED');
+      expect(state.errorMessage, contains('cooldown'));
     });
 
     test('setMistMaker melakukan rollback state jika pengiriman ke API gagal', () async {
@@ -370,10 +439,9 @@ void main() {
       controller.apiService = ActuatorApiService(client: mockClient);
 
       final success = await controller.setMistMaker('slave1', true);
-      expect(success, isTrue);
+      expect(success, isFalse); // DEF-02: tidak boleh optimistic success saat MQTT publish gagal
 
       final state = controller.getStateForSlave('slave1');
-      expect(state.mistMakerOn, isTrue);
       // isDelivered harus false karena broker gagal mengirim
       expect(state.isDelivered, isFalse);
       expect(state.deliveryStatus, contains('pengiriman ke broker MQTT gagal'));
@@ -402,6 +470,267 @@ void main() {
       expect(state.exhaustFanFeedback, 35);
       expect(state.lampu1Feedback, isTrue);
       expect(state.lastFeedbackReported, isNotNull);
+    });
+
+    test('[Defect 01] ApiConfig menyertakan x-api-key secara terpusat tanpa hardcoded default dan menangani 401/403', () async {
+      ApiConfig.clearRuntimeApiKey();
+      addTearDown(ApiConfig.clearRuntimeApiKey);
+      expect(ApiConfig.hasRuntimeApiKey, isFalse);
+      expect(ApiConfig.writeHeaders().containsKey('x-api-key'), isFalse);
+
+      // Tanpa API key saat backend mengaktifkan ApiKeyGuard -> 401 Unauthorized + rollback state
+      final unauthClient = MockClient((request) async {
+        expect(request.headers.containsKey('x-api-key'), isFalse);
+        return http.Response(
+          jsonEncode({
+            'statusCode': 401,
+            'message': 'API key tidak valid atau tidak disertakan pada header x-api-key',
+          }),
+          401,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      final controller = DeviceControlController.instance;
+      controller.resetToDefault();
+      controller.apiService = ActuatorApiService(client: unauthClient);
+
+      final unauthOk = await controller.setMistMaker('slave1', true);
+      expect(unauthOk, isFalse);
+      expect(controller.getStateForSlave('slave1').mistMakerOn, isFalse);
+      expect(controller.getStateForSlave('slave1').errorMessage, contains('x-api-key'));
+
+      // 403 Forbidden juga ditangani dengan bersih
+      final forbiddenService = SetpointApiService(
+        client: MockClient((request) async => http.Response('{"message":"Forbidden"}', 403)),
+      );
+      final forbiddenRes = await forbiddenService.updateSetpoints('slave1', {'tempSetpoint': 27.5});
+      expect(forbiddenRes.isFailure, isTrue);
+      expect((forbiddenRes as ApiFailure).statusCode, 403);
+
+      // Saat operator menyetel runtime API key di memori -> otomatis terlampir di seluruh service mutasi
+      ApiConfig.setRuntimeApiKey('runtime-session-test-key');
+      expect(ApiConfig.hasRuntimeApiKey, isTrue);
+
+      final capturedHeaders = <String, String>{};
+      final authClient = MockClient((request) async {
+        capturedHeaders[request.url.path] = request.headers['x-api-key'] ?? '';
+        if (request.url.path.contains('/setpoints')) {
+          return http.Response(
+            jsonEncode({'slaveKey': 'slave1', 'tempSetpoint': 27.5}),
+            200,
+          );
+        }
+        if (request.url.path.endsWith('/chambers')) {
+          return http.Response(
+            jsonEncode({'slaveKey': 'slave4', 'displayName': 'Chamber 4', 'isActive': true}),
+            201,
+          );
+        }
+        return http.Response(validPostResponseJson, 200);
+      });
+
+      await ActuatorApiService(client: authClient).sendCommand(
+        'slave1',
+        const ActuatorCommandRequest(commandId: 'cmd-auth-1', actuator: 'mist_maker', value: true),
+      );
+      await SetpointApiService(client: authClient)
+          .updateSetpoints('slave1', {'tempSetpoint': 27.5});
+      await ChamberApiService(client: authClient)
+          .createChamber(slaveKey: 'slave4', displayName: 'Chamber 4');
+
+      expect(capturedHeaders['/api/chambers/slave1/actuators'], 'runtime-session-test-key');
+      expect(capturedHeaders['/api/chambers/slave1/setpoints'], 'runtime-session-test-key');
+      expect(capturedHeaders['/api/chambers'], 'runtime-session-test-key');
+    });
+
+    test('[Defect 02] Kontrak panjang command_id 1..39 karakter ditegakkan tanpa pemotongan', () async {
+      final cid1 = 'a';
+      final cid39 = 'cmd-12345678901234567890123456789012345';
+      final cid40 = 'cmd-123456789012345678901234567890123456';
+      expect(cid1.length, 1);
+      expect(cid39.length, 39);
+      expect(cid40.length, 40);
+
+      final sentIds = <String>[];
+      final mockClient = MockClient((request) async {
+        final body = jsonDecode(request.body) as Map<String, dynamic>;
+        sentIds.add(body['command_id'] as String);
+        return http.Response(validPostResponseJson, 200);
+      });
+
+      final controller = DeviceControlController.instance;
+      controller.resetToDefault();
+      controller.apiService = ActuatorApiService(client: mockClient);
+
+      // 1-char diterima
+      expect(await controller.setFanSpeed('slave1', 30, commandId: cid1), isTrue);
+      // 39-char diterima utuh tanpa pemotongan
+      expect(await controller.setFanSpeed('slave1', 45, commandId: cid39), isTrue);
+      expect(sentIds, [cid1, cid39]);
+
+      // 40-char & kosong ditolak tanpa mengirim HTTP atau memotong string
+      expect(await controller.setFanSpeed('slave1', 90, commandId: cid40), isFalse);
+      expect(await controller.setFanSpeed('slave1', 90, commandId: '   '), isFalse);
+      expect(sentIds.length, 2);
+      expect(controller.getStateForSlave('slave1').fanSpeed, 45);
+      expect(
+        controller.getStateForSlave('slave1').errorMessage,
+        contains('1 hingga 39 karakter'),
+      );
+
+      // Direct ActuatorApiService call juga menolak >39 karakter
+      final directFail = await ActuatorApiService(client: mockClient).sendCommand(
+        'slave1',
+        ActuatorCommandRequest(commandId: cid40, actuator: 'fan', value: 50),
+      );
+      expect(directFail.isFailure, isTrue);
+      expect((directFail as ApiFailure).statusCode, 400);
+    });
+
+    test('[Defect 04] fetchActuators memetakan requestedActuators, actuatorModes, cmd.fanSpeed, dan lastReported null secara akurat', () async {
+      // 1. Respon v2 lengkap saat dry-run: requested ON/100%, fisik OFF/0%, mode independen campuran, cmd.fanSpeed=0 vs legacy intakeFanSpeed=60
+      final v2DryRunClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode({
+            'slaveKey': 'slave1',
+            'commands': {
+              'operatingMode': 'manual',
+              'mistMakerMode': 'auto',
+              'ledHeaterMode': 'auto',
+              'fanMode': 'manual',
+              'mistMakerCommand': false,
+              'ledHeaterCommand': true,
+              'fanSpeed': 0,
+              'blowerMode': 'auto',
+              'blowerCommand': false,
+              'intakeFanMode': 'auto',
+              'intakeFanSpeed': 60,
+              'exhaustFanMode': 'auto',
+              'exhaustFanSpeed': 50,
+              'lampu1Command': false,
+              'lampu2Command': false,
+              'lampu3Command': false,
+              'lampu4Command': false,
+              'lampu5Command': false,
+              'modeSyncStatus': 'IN_SYNC',
+            },
+            'feedback': {
+              'mistMakerState': false,
+              'ledHeaterState': false,
+              'fanSpeed': 0,
+              'blowerState': false,
+              'intakeFanSpeed': 0,
+              'exhaustFanSpeed': 0,
+              'lampu1State': false,
+              'lampu2State': false,
+              'lampu3State': false,
+              'lampu4State': false,
+              'lampu5State': false,
+              'controllerMode': 'MANUAL',
+              'controllerState': 'HEATING',
+              'safetyOverride': false,
+              'physicalOutputsEnabled': false,
+              'requestedActuators': {
+                'ledHeater': true,
+                'mistMaker': true,
+                'fanSpeed': 100,
+              },
+              'mistCooldownRemainingSec': 75,
+              'mistOnElapsedSec': 0,
+              'actuatorModes': {
+                'mistMaker': 'AUTO',
+                'ledHeater': 'AUTO',
+                'fan': 'MANUAL',
+              },
+              'lastReported': '2026-12-07T12:00:00.000Z',
+            },
+          }),
+          200,
+        );
+      });
+
+      final controller = DeviceControlController.instance;
+      controller.resetToDefault();
+      controller.apiService = ActuatorApiService(client: v2DryRunClient);
+
+      expect(await controller.fetchActuators('slave1'), isTrue);
+      var state = controller.getStateForSlave('slave1');
+      expect(state.fanSpeed, 0); // v2 cmd.fanSpeed (bukan legacy intakeFanSpeed 60!)
+      expect(state.ledHeaterOn, isTrue); // v2 cmd.ledHeaterCommand (bukan legacy lampu1Command false!)
+      expect(state.mistMakerMode, DeviceMode.auto);
+      expect(state.ledHeaterMode, DeviceMode.auto);
+      expect(state.fanMode, DeviceMode.manual);
+      expect(state.reportedMistMakerMode, DeviceMode.auto);
+      expect(state.reportedLedHeaterMode, DeviceMode.auto);
+      expect(state.reportedFanMode, DeviceMode.manual);
+      expect(state.requestedLedHeater, isTrue);
+      expect(state.requestedMistMaker, isTrue);
+      expect(state.requestedFanSpeed, 100);
+      // Output fisik aktual tetap OFF / 0% (tidak tercampur dengan requestedActuators)
+      expect(state.ledHeaterFeedback, isFalse);
+      expect(state.mistMakerFeedback, isFalse);
+      expect(state.fanSpeedFeedback, 0);
+      expect(state.physicalOutputsEnabled, isFalse);
+      expect(state.mistCooldownRemainingSec, 75);
+
+      // 2. Cold load sebelum ESP32 pernah melapor (`lastReported: null`): feedback fisik wajib null
+      final coldLoadClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode({
+            'slaveKey': 'slave1',
+            'commands': {
+              'operatingMode': 'manual',
+              'mistMakerMode': 'manual',
+              'ledHeaterMode': 'manual',
+              'fanMode': 'manual',
+              'mistMakerCommand': true,
+              'ledHeaterCommand': true,
+              'fanSpeed': 80,
+              'blowerMode': 'manual',
+              'blowerCommand': false,
+              'intakeFanMode': 'manual',
+              'intakeFanSpeed': 80,
+              'exhaustFanMode': 'manual',
+              'exhaustFanSpeed': 80,
+              'lampu1Command': true,
+              'lampu2Command': false,
+              'lampu3Command': false,
+              'lampu4Command': false,
+              'lampu5Command': false,
+            },
+            'feedback': {
+              'mistMakerState': false,
+              'ledHeaterState': false,
+              'fanSpeed': 0,
+              'blowerState': false,
+              'intakeFanSpeed': 0,
+              'exhaustFanSpeed': 0,
+              'lampu1State': false,
+              'lampu2State': false,
+              'lampu3State': false,
+              'lampu4State': false,
+              'lampu5State': false,
+              'requestedActuators': null,
+              'actuatorModes': null,
+              'lastReported': null,
+            },
+          }),
+          200,
+        );
+      });
+
+      controller.apiService = ActuatorApiService(client: coldLoadClient);
+      expect(await controller.fetchActuators('slave1'), isTrue);
+      state = controller.getStateForSlave('slave1');
+      expect(state.ledHeaterOn, isTrue);
+      expect(state.fanSpeed, 80);
+      expect(state.lastFeedbackReported, isNull);
+      expect(state.ledHeaterFeedback, isNull);
+      expect(state.mistMakerFeedback, isNull);
+      expect(state.fanSpeedFeedback, isNull);
+      expect(state.requestedLedHeater, isNull);
+      expect(state.reportedFanMode, isNull);
     });
   });
 }

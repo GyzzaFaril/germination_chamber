@@ -7,7 +7,6 @@ import 'features/device_control/services/actuator_api_service.dart';
 import 'features/device_control/services/device_control_controller.dart';
 import 'features/devices/services/device_controller.dart';
 import 'features/sensor/services/telemetry_service.dart';
-import 'features/mqtt/services/mqtt_service.dart';
 import 'features/settings/services/settings_controller.dart';
 
 void main() {
@@ -15,11 +14,11 @@ void main() {
   DeviceControlController.instance.apiService = ActuatorApiService();
   TelemetryService.useMqttDataSource();
 
-  // Sinkronisasi status chamber dari backend saat startup & aktifkan polling berkala
+  // Arsitektur Lokal REST-Only: Flutter berkomunikasi eksklusif ke NestJS (http://127.0.0.1:3000/api)
+  // tanpa membuka koneksi MQTT langsung ke broker Mosquitto.
   DeviceController.instance.startPeriodicSync();
   unawaited(DeviceController.instance.syncChambersWithBackend());
 
-  MqttService.instance.connect();
   runApp(const MainApp());
 }
 

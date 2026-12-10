@@ -88,10 +88,24 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
     const port = Number(
       this.configService.get<number | string>('DB_PORT') || 3306,
     );
-    const user = this.configService.get<string>('DB_USERNAME') || 'root';
+    const user = (
+      this.configService.get<string>('DB_USERNAME') || 'gc_backend'
+    ).trim();
     const database =
       this.configService.get<string>('DB_DATABASE') || 'germination_chamber';
     const password = this.configService.get<string>('DB_PASSWORD');
+
+    const isTestEnv = process.env.NODE_ENV === 'test';
+    if (!isTestEnv && user.toLowerCase() === 'root') {
+      this.configError =
+        "DB_USERNAME='root' is prohibited for operational NestJS runtime. Configure the least-privilege account 'gc_backend' in backend/.env.";
+      return;
+    }
+
+    if (!isTestEnv && host !== '127.0.0.1' && host !== 'localhost') {
+      this.configError = `DB_HOST='${host}' is prohibited in local deployment mode. MySQL access must remain loopback-only (127.0.0.1).`;
+      return;
+    }
 
     // Strict validation: do not fall back to empty string for missing password
     if (password === undefined || password === null || password === '') {
@@ -208,7 +222,7 @@ export class DatabaseService implements OnModuleInit, OnModuleDestroy {
       const port = Number(
         this.configService.get<number | string>('DB_PORT') || 3306,
       );
-      const user = this.configService.get<string>('DB_USERNAME') || 'root';
+      const user = this.configService.get<string>('DB_USERNAME') || 'gc_backend';
       const database =
         this.configService.get<string>('DB_DATABASE') || 'germination_chamber';
 

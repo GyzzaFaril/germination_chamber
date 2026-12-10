@@ -10,28 +10,27 @@
 #include <ArduinoJson.h>
 
 // =====================================================
-// KONSTANTA & SKEMA VERSI KONFIGURASI
+// KONSTANTA & SKEMA VERSI KONFIGURASI (SCHEMA V2)
 // =====================================================
-#define CONFIG_MAGIC 0x4743484D       // ASCII "GCHM" (Germination CHaMber)
-#define CURRENT_CONFIG_SCHEMA_VERSION 1
+#define CONFIG_MAGIC 0x4743484D        // ASCII "GCHM" (Germination CHaMber)
+#define CURRENT_CONFIG_SCHEMA_VERSION 2
 #define NVS_NAMESPACE "chamber_cfg"
-#define NVS_KEY_BLOB  "config"
+#define NVS_KEY_BLOB  "config_v2"
 
-// Batas fisik parameter mikroklimat (sesuai backend SetpointsService)
-#define MIN_TEMP_C         0.0f
-#define MAX_TEMP_C         50.0f
+// Batas fisik parameter mikroklimat & safety
+#define MIN_TEMP_C              0.0f
+#define MAX_TEMP_C              50.0f
 
-#define MIN_HUMIDITY_PCT   0.0f
-#define MAX_HUMIDITY_PCT   100.0f
+#define MIN_HUMIDITY_PCT        0.0f
+#define MAX_HUMIDITY_PCT        100.0f
 
-#define MIN_LIGHT_LUX      0U
-#define MAX_LIGHT_LUX      20000U
+#define MIN_FAN_SPEED_PCT       0U
+#define MAX_FAN_SPEED_PCT       100U
 
-#define MIN_FAN_SPEED_PCT  0U
-#define MAX_FAN_SPEED_PCT  100U
-
-#define MIN_TIMING_SEC     0U
-#define MAX_TIMING_SEC     3600U
+#define MIN_MIST_MAX_ON_SEC     5U     // Minimal 5 detik
+#define MAX_MIST_MAX_ON_SEC     600U   // Maksimal 10 menit ON kontinu demi keamanan ultrasonik
+#define MIN_MIST_COOLDOWN_SEC   0U
+#define MAX_MIST_COOLDOWN_SEC   3600U  // Maksimal 1 jam cooldown
 
 // =====================================================
 // ENUMERASI OPERATING MODE & STATUS KONFIRMASI
@@ -42,50 +41,142 @@ enum OperatingMode : uint8_t {
 };
 
 enum ConfigStatus : uint8_t {
-  CONFIG_STATUS_DEFAULT_UNCONFIRMED = 0, // Fallback default firmware, belum dikonfirmasi dari server/pengguna
-  CONFIG_STATUS_CONFIRMED           = 1  // Telah dikonfirmasi dan divalidasi dari backend/pengguna
+  CONFIG_STATUS_DEFAULT_UNCONFIRMED = 0, // Fallback default firmware, belum dikonfirmasi server
+  CONFIG_STATUS_CONFIRMED           = 1  // Telah dikonfirmasi dan divalidasi dari backend/user
 };
 
 // =====================================================
-// STRUKTUR DATA KONFIGURASI CHAMBER (PACKED MEMORY)
+// STRUKTUR DATA KONFIGURASI CHAMBER (PACKED MEMORY NVS)
 // =====================================================
 #pragma pack(push, 1)
 struct ChamberConfig {
-  uint32_t magic;          // Header magic verification (CONFIG_MAGIC)
-  uint16_t schemaVersion;  // Versi skema konfigurasi untuk backward compatibility
-  uint8_t  status;         // ConfigStatus (0 = DEFAULT_UNCONFIRMED, 1 = CONFIRMED)
-  uint8_t  operatingMode;  // OperatingMode (0 = MANUAL, 1 = AUTO)
-  uint32_t configVersion;  // Sequence / revision number dari backend (monotonik)
-  uint32_t modeVersion;    // Sequence / revision number untuk mode operasi dari backend (monotonik)
+  uint32_t magic;                // Header magic verification (CONFIG_MAGIC)
+  uint16_t schemaVersion;        // Versi skema konfigurasi (v2)
+  uint8_t  status;               // ConfigStatus (0 = DEFAULT_UNCONFIRMED, 1 = CONFIRMED)
+  uint8_t  operatingMode;        // Summary/legacy OperatingMode (AUTO jika semua AUTO, MANUAL jika ada MANUAL)
+  uint8_t  mistMakerMode;        // OperatingMode independen Mist Maker (0 = MANUAL, 1 = AUTO)
+  uint8_t  ledHeaterMode;        // OperatingMode independen LED Heater (0 = MANUAL, 1 = AUTO)
+  uint8_t  fanMode;              // OperatingMode independen Fan Group PWM (0 = MANUAL, 1 = AUTO)
+  uint32_t configVersion;        // Revision number setpoint dari backend (monotonik)
+  uint32_t modeVersion;          // Revision number mode operasi dari backend (monotonik)
 
-  char slaveKey[16];       // Identitas chamber (misal "slave1")
+  char slaveKey[16];             // Identitas chamber (misal "slave1")
 
   // Parameter Suhu (°C)
-  float tempSetpoint;      // Target suhu mikroklimat
-  float tempLower;         // Batas bawah suhu (tempLower <= tempSetpoint)
-  float tempUpper;         // Batas atas suhu (tempSetpoint <= tempUpper)
+  float tempSetpoint;            // Target suhu mikroklimat
+  float tempLower;               // Batas bawah suhu (trigger LED heater ON)
+  float tempUpper;               // Batas atas suhu (trigger fan cooling / heater OFF)
 
-  // Parameter Kelembapan (%)
-  float humiditySetpoint;  // Target kelembaban mikroklimat
-  float humidityLower;     // Batas bawah kelembaban (humidityLower <= humiditySetpoint)
-  float humidityUpper;     // Batas atas kelembaban (humiditySetpoint <= humidityUpper)
+  // Parameter Kelembapan (% RH)
+  float humiditySetpoint;        // Target kelembapan mikroklimat
+  float humidityLower;           // Batas bawah kelembapan (trigger Mist Maker ON)
+  float humidityUpper;           // Batas atas kelembapan (trigger Mist Maker OFF)
 
-  // Parameter Intensitas Cahaya (Lux / Raw Count)
-  uint32_t lightSetpoint;  // Target intensitas cahaya
-  uint32_t lightLower;     // Batas bawah cahaya (lightLower <= lightSetpoint)
-  uint32_t lightUpper;     // Batas atas cahaya (lightSetpoint <= lightUpper)
+  // Parameter Ventilasi Fan Grup Tunggal (Shared PWM GPIO18, 0 - 100%)
+  uint8_t fanVentilationSpeed;   // Kecepatan normal sirkulasi AUTO (0 - 100%)
+  uint8_t fanCoolingSpeed;       // Kecepatan pendinginan/overtemp (0 - 100%)
 
-  // Parameter Ventilasi / Kecepatan Kipas (%)
-  uint8_t intakeFanSpeed;  // Kecepatan default kipas intake (0 - 100%)
-  uint8_t exhaustFanSpeed; // Kecepatan default kipas exhaust (0 - 100%)
+  // Parameter Proteksi Mist Maker (Detik)
+  uint16_t mistMaxOnDurationSec; // Durasi maksimal ON terus-menerus (5 - 600 detik)
+  uint16_t mistCooldownSec;      // Durasi istirahat/cooldown setelah OFF (0 - 3600 detik)
 
-  // Parameter Pewaktuan Aktuator (Detik)
-  uint16_t blowerDelay;    // Delay blower aktif setelah mist maker (0 - 3600 detik)
-  uint16_t mistOff;        // Durasi mist maker off saat intermiten (0 - 3600 detik)
-
-  uint32_t checksum;       // CRC32 checksum atas seluruh field sebelum checksum
+  uint32_t checksum;             // CRC32 IEEE 802.3 atas seluruh field sebelum checksum
 };
 #pragma pack(pop)
+
+// =====================================================
+// STRUKTUR PERINTAH MANUAL TERVALIDASI (MQTT /control)
+// =====================================================
+enum ManualActuatorTarget : uint8_t {
+  ACTUATOR_NONE       = 0,
+  ACTUATOR_LED_HEATER = 1,
+  ACTUATOR_MIST_MAKER = 2,
+  ACTUATOR_FAN        = 3
+};
+
+// Kontrak lintas layer command_id: panjang valid 1..39 karakter (+1 byte null terminator '\0' = buffer 40 byte)
+#define MAX_COMMAND_ID_LEN 39U
+
+struct ValidatedManualCommand {
+  char commandId[MAX_COMMAND_ID_LEN + 1];
+  ManualActuatorTarget target;
+  bool boolValue;    // Untuk led_heater dan mist_maker
+  uint8_t fanSpeed;  // Untuk fan (0 - 100)
+};
+
+struct ValidatedModeCommand {
+  char commandId[MAX_COMMAND_ID_LEN + 1];
+  ManualActuatorTarget target; // ACTUATOR_NONE jika global mode; spesifik jika per aktuator
+  uint8_t mode;                // MODE_AUTO atau MODE_MANUAL
+  uint32_t version;
+  bool isGlobal;
+};
+
+inline const char* getActuatorTargetName(ManualActuatorTarget target) {
+  switch (target) {
+    case ACTUATOR_LED_HEATER: return "led_heater";
+    case ACTUATOR_MIST_MAKER: return "mist_maker";
+    case ACTUATOR_FAN:        return "fan";
+    default:                  return "all";
+  }
+}
+
+inline void syncDerivedOperatingMode(ChamberConfig& cfg) {
+  cfg.operatingMode =
+      (cfg.mistMakerMode == MODE_AUTO &&
+       cfg.ledHeaterMode == MODE_AUTO &&
+       cfg.fanMode == MODE_AUTO)
+          ? MODE_AUTO
+          : MODE_MANUAL;
+}
+
+inline void setAllActuatorModes(ChamberConfig& cfg, uint8_t mode) {
+  cfg.mistMakerMode = mode;
+  cfg.ledHeaterMode = mode;
+  cfg.fanMode       = mode;
+  cfg.operatingMode = mode;
+}
+
+// =====================================================
+// DEDUPLIKASI COMMAND_ID (RING BUFFER)
+// =====================================================
+#define COMMAND_HISTORY_SIZE 16
+
+struct CommandDeduplicator {
+  char ids[COMMAND_HISTORY_SIZE][MAX_COMMAND_ID_LEN + 1];
+  uint8_t writeIndex;
+  uint8_t count;
+
+  void reset() {
+    memset(ids, 0, sizeof(ids));
+    writeIndex = 0;
+    count = 0;
+  }
+
+  bool isDuplicate(const char* commandId) const {
+    if (commandId == NULL || commandId[0] == '\0') return false;
+    const size_t len = strlen(commandId);
+    if (len > MAX_COMMAND_ID_LEN) return false;
+    for (uint8_t i = 0; i < count; i++) {
+      if (strcmp(ids[i], commandId) == 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void record(const char* commandId) {
+    if (commandId == NULL || commandId[0] == '\0') return;
+    const size_t len = strlen(commandId);
+    if (len > MAX_COMMAND_ID_LEN) return;
+    memcpy(ids[writeIndex], commandId, len);
+    ids[writeIndex][len] = '\0';
+    writeIndex = (writeIndex + 1) % COMMAND_HISTORY_SIZE;
+    if (count < COMMAND_HISTORY_SIZE) {
+      count++;
+    }
+  }
+};
 
 // =====================================================
 // UTILITAS CRC32 (IEEE 802.3 STANDARD)
@@ -93,7 +184,6 @@ struct ChamberConfig {
 inline uint32_t calculateConfigCRC32(const ChamberConfig* cfg) {
   if (cfg == NULL) return 0;
 
-  // Hitung CRC32 atas seluruh isi struct hingga sebelum field checksum
   size_t length = offsetof(ChamberConfig, checksum);
   const uint8_t* p = (const uint8_t*)cfg;
   uint32_t crc = 0xFFFFFFFF;
@@ -110,7 +200,22 @@ inline uint32_t calculateConfigCRC32(const ChamberConfig* cfg) {
 }
 
 // =====================================================
-// KONFIGURASI DEFAULT EKSPLISIT (DEFAULT_UNCONFIRMED)
+// HELPER STRING CASE-INSENSITIVE
+// =====================================================
+inline bool strEqualsIgnoreCase(const char* a, const char* b) {
+  if (!a || !b) return false;
+  while (*a && *b) {
+    char ca = (*a >= 'A' && *a <= 'Z') ? (*a + ('a' - 'A')) : *a;
+    char cb = (*b >= 'A' && *b <= 'Z') ? (*b + ('a' - 'A')) : *b;
+    if (ca != cb) return false;
+    a++;
+    b++;
+  }
+  return (*a == '\0' && *b == '\0');
+}
+
+// =====================================================
+// KONFIGURASI DEFAULT EKSPLISIT (SAFE FALLBACK)
 // =====================================================
 inline ChamberConfig getDefaultChamberConfig() {
   ChamberConfig cfg;
@@ -119,14 +224,17 @@ inline ChamberConfig getDefaultChamberConfig() {
   cfg.magic = CONFIG_MAGIC;
   cfg.schemaVersion = CURRENT_CONFIG_SCHEMA_VERSION;
   cfg.status = CONFIG_STATUS_DEFAULT_UNCONFIRMED;
-  cfg.operatingMode = MODE_MANUAL; // Default aman: MANUAL saat startup pertama
+  cfg.operatingMode = MODE_AUTO; // Default otonom aman dengan safety guard lokal
+  cfg.mistMakerMode = MODE_AUTO;
+  cfg.ledHeaterMode = MODE_AUTO;
+  cfg.fanMode       = MODE_AUTO;
   cfg.configVersion = 0;
   cfg.modeVersion = 0;
 
   strncpy(cfg.slaveKey, "slave1", sizeof(cfg.slaveKey) - 1);
   cfg.slaveKey[sizeof(cfg.slaveKey) - 1] = '\0';
 
-  // Nilai default konservatif sesuai SetpointData.initial() dan database schema
+  // Default konservatif germinasi
   cfg.tempSetpoint = 28.0f;
   cfg.tempLower = 26.0f;
   cfg.tempUpper = 30.0f;
@@ -135,15 +243,13 @@ inline ChamberConfig getDefaultChamberConfig() {
   cfg.humidityLower = 80.0f;
   cfg.humidityUpper = 90.0f;
 
-  cfg.lightSetpoint = 7000;
-  cfg.lightLower = 6000;
-  cfg.lightUpper = 8000;
+  // Fan grup tunggal (GPIO 18)
+  cfg.fanVentilationSpeed = 30;
+  cfg.fanCoolingSpeed = 100;
 
-  cfg.intakeFanSpeed = 60;
-  cfg.exhaustFanSpeed = 50;
-
-  cfg.blowerDelay = 60;
-  cfg.mistOff = 50;
+  // Proteksi Mist Maker (GPIO 26)
+  cfg.mistMaxOnDurationSec = 60;
+  cfg.mistCooldownSec = 120;
 
   cfg.checksum = calculateConfigCRC32(&cfg);
   return cfg;
@@ -157,7 +263,7 @@ inline bool validateChamberConfig(const ChamberConfig& cfg, char* errorReason, s
     errorReason[0] = '\0';
   }
 
-  // 1. Verifikasi Header Magic & Versi Skema
+  // 1. Header Magic & Schema Version
   if (cfg.magic != CONFIG_MAGIC) {
     if (errorReason) snprintf(errorReason, maxErrorLen, "Magic header invalid (expected 0x%08X, got 0x%08X)", CONFIG_MAGIC, cfg.magic);
     return false;
@@ -167,7 +273,7 @@ inline bool validateChamberConfig(const ChamberConfig& cfg, char* errorReason, s
     return false;
   }
 
-  // 2. Verifikasi Status & Mode Operasi
+  // 2. Status & Operating Mode
   if (cfg.status != CONFIG_STATUS_DEFAULT_UNCONFIRMED && cfg.status != CONFIG_STATUS_CONFIRMED) {
     if (errorReason) snprintf(errorReason, maxErrorLen, "ConfigStatus invalid: %d", cfg.status);
     return false;
@@ -176,102 +282,82 @@ inline bool validateChamberConfig(const ChamberConfig& cfg, char* errorReason, s
     if (errorReason) snprintf(errorReason, maxErrorLen, "OperatingMode invalid: %d", cfg.operatingMode);
     return false;
   }
+  if (cfg.mistMakerMode != MODE_MANUAL && cfg.mistMakerMode != MODE_AUTO) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "mistMakerMode invalid: %d", cfg.mistMakerMode);
+    return false;
+  }
+  if (cfg.ledHeaterMode != MODE_MANUAL && cfg.ledHeaterMode != MODE_AUTO) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "ledHeaterMode invalid: %d", cfg.ledHeaterMode);
+    return false;
+  }
+  if (cfg.fanMode != MODE_MANUAL && cfg.fanMode != MODE_AUTO) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "fanMode invalid: %d", cfg.fanMode);
+    return false;
+  }
 
-  // 3. Verifikasi Identitas Chamber (slaveKey)
+  // 3. slaveKey
   if (strlen(cfg.slaveKey) == 0 || strncmp(cfg.slaveKey, "slave", 5) != 0) {
     if (errorReason) snprintf(errorReason, maxErrorLen, "slaveKey invalid (wajib diawali 'slave'): '%s'", cfg.slaveKey);
     return false;
   }
 
-  // 4. Verifikasi Rentang Individual Suhu (0.0 - 50.0 °C)
-  if (cfg.tempSetpoint < MIN_TEMP_C || cfg.tempSetpoint > MAX_TEMP_C) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "tempSetpoint di luar rentang [%.1f - %.1f]: %.2f", MIN_TEMP_C, MAX_TEMP_C, cfg.tempSetpoint);
+  // 4. Suhu: finite, rentang [0.0, 50.0], dan lower <= target <= upper
+  if (std::isnan(cfg.tempSetpoint) || std::isinf(cfg.tempSetpoint) ||
+      std::isnan(cfg.tempLower) || std::isinf(cfg.tempLower) ||
+      std::isnan(cfg.tempUpper) || std::isinf(cfg.tempUpper)) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Parameter suhu memuat NaN/Infinity");
     return false;
   }
-  if (cfg.tempLower < MIN_TEMP_C || cfg.tempLower > MAX_TEMP_C) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "tempLower di luar rentang [%.1f - %.1f]: %.2f", MIN_TEMP_C, MAX_TEMP_C, cfg.tempLower);
+  if (cfg.tempSetpoint < MIN_TEMP_C || cfg.tempSetpoint > MAX_TEMP_C ||
+      cfg.tempLower < MIN_TEMP_C || cfg.tempLower > MAX_TEMP_C ||
+      cfg.tempUpper < MIN_TEMP_C || cfg.tempUpper > MAX_TEMP_C) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Parameter suhu di luar rentang [%.1f - %.1f]", MIN_TEMP_C, MAX_TEMP_C);
     return false;
   }
-  if (cfg.tempUpper < MIN_TEMP_C || cfg.tempUpper > MAX_TEMP_C) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "tempUpper di luar rentang [%.1f - %.1f]: %.2f", MIN_TEMP_C, MAX_TEMP_C, cfg.tempUpper);
-    return false;
-  }
-
-  // 5. Verifikasi Relasional Suhu (tempLower <= tempSetpoint <= tempUpper)
-  if (cfg.tempLower > cfg.tempSetpoint) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "tempLower (%.2f) > tempSetpoint (%.2f)", cfg.tempLower, cfg.tempSetpoint);
-    return false;
-  }
-  if (cfg.tempSetpoint > cfg.tempUpper) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "tempSetpoint (%.2f) > tempUpper (%.2f)", cfg.tempSetpoint, cfg.tempUpper);
+  if (cfg.tempLower > cfg.tempSetpoint || cfg.tempSetpoint > cfg.tempUpper) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Rentang suhu tidak konsisten (lower=%.1f, target=%.1f, upper=%.1f)", cfg.tempLower, cfg.tempSetpoint, cfg.tempUpper);
     return false;
   }
 
-  // 6. Verifikasi Rentang Individual Kelembapan (0.0 - 100.0 %)
-  if (cfg.humiditySetpoint < MIN_HUMIDITY_PCT || cfg.humiditySetpoint > MAX_HUMIDITY_PCT) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "humiditySetpoint di luar rentang [%.1f - %.1f]: %.2f", MIN_HUMIDITY_PCT, MAX_HUMIDITY_PCT, cfg.humiditySetpoint);
+  // 5. Kelembapan: finite, rentang [0.0, 100.0], dan lower <= target <= upper
+  if (std::isnan(cfg.humiditySetpoint) || std::isinf(cfg.humiditySetpoint) ||
+      std::isnan(cfg.humidityLower) || std::isinf(cfg.humidityLower) ||
+      std::isnan(cfg.humidityUpper) || std::isinf(cfg.humidityUpper)) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Parameter kelembapan memuat NaN/Infinity");
     return false;
   }
-  if (cfg.humidityLower < MIN_HUMIDITY_PCT || cfg.humidityLower > MAX_HUMIDITY_PCT) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "humidityLower di luar rentang [%.1f - %.1f]: %.2f", MIN_HUMIDITY_PCT, MAX_HUMIDITY_PCT, cfg.humidityLower);
+  if (cfg.humiditySetpoint < MIN_HUMIDITY_PCT || cfg.humiditySetpoint > MAX_HUMIDITY_PCT ||
+      cfg.humidityLower < MIN_HUMIDITY_PCT || cfg.humidityLower > MAX_HUMIDITY_PCT ||
+      cfg.humidityUpper < MIN_HUMIDITY_PCT || cfg.humidityUpper > MAX_HUMIDITY_PCT) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Parameter kelembapan di luar rentang [%.1f - %.1f]", MIN_HUMIDITY_PCT, MAX_HUMIDITY_PCT);
     return false;
   }
-  if (cfg.humidityUpper < MIN_HUMIDITY_PCT || cfg.humidityUpper > MAX_HUMIDITY_PCT) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "humidityUpper di luar rentang [%.1f - %.1f]: %.2f", MIN_HUMIDITY_PCT, MAX_HUMIDITY_PCT, cfg.humidityUpper);
-    return false;
-  }
-
-  // 7. Verifikasi Relasional Kelembapan (humidityLower <= humiditySetpoint <= humidityUpper)
-  if (cfg.humidityLower > cfg.humiditySetpoint) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "humidityLower (%.2f) > humiditySetpoint (%.2f)", cfg.humidityLower, cfg.humiditySetpoint);
-    return false;
-  }
-  if (cfg.humiditySetpoint > cfg.humidityUpper) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "humiditySetpoint (%.2f) > humidityUpper (%.2f)", cfg.humiditySetpoint, cfg.humidityUpper);
+  if (cfg.humidityLower > cfg.humiditySetpoint || cfg.humiditySetpoint > cfg.humidityUpper) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Rentang kelembapan tidak konsisten (lower=%.1f, target=%.1f, upper=%.1f)", cfg.humidityLower, cfg.humiditySetpoint, cfg.humidityUpper);
     return false;
   }
 
-  // 8. Verifikasi Rentang Individual Cahaya (0 - 20000 Lux)
-  if (cfg.lightSetpoint > MAX_LIGHT_LUX) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "lightSetpoint di luar rentang [0 - %u]: %u", MAX_LIGHT_LUX, cfg.lightSetpoint);
+  // 6. Ventilasi Fan (0 - 100%)
+  if (cfg.fanVentilationSpeed > MAX_FAN_SPEED_PCT) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "fanVentilationSpeed di luar rentang [0 - 100]: %u", cfg.fanVentilationSpeed);
     return false;
   }
-  if (cfg.lightLower > MAX_LIGHT_LUX) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "lightLower di luar rentang [0 - %u]: %u", MAX_LIGHT_LUX, cfg.lightLower);
+  if (cfg.fanCoolingSpeed > MAX_FAN_SPEED_PCT) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "fanCoolingSpeed di luar rentang [0 - 100]: %u", cfg.fanCoolingSpeed);
     return false;
   }
-  if (cfg.lightUpper > MAX_LIGHT_LUX) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "lightUpper di luar rentang [0 - %u]: %u", MAX_LIGHT_LUX, cfg.lightUpper);
-    return false;
-  }
-
-  // 9. Verifikasi Relasional Cahaya (lightLower <= lightSetpoint <= lightUpper)
-  if (cfg.lightLower > cfg.lightSetpoint) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "lightLower (%u) > lightSetpoint (%u)", cfg.lightLower, cfg.lightSetpoint);
-    return false;
-  }
-  if (cfg.lightSetpoint > cfg.lightUpper) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "lightSetpoint (%u) > lightUpper (%u)", cfg.lightSetpoint, cfg.lightUpper);
+  if (cfg.fanCoolingSpeed < cfg.fanVentilationSpeed) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "fanCoolingSpeed (%u) tidak boleh lebih rendah dari fanVentilationSpeed (%u)", cfg.fanCoolingSpeed, cfg.fanVentilationSpeed);
     return false;
   }
 
-  // 10. Verifikasi Kecepatan Kipas (0 - 100 %)
-  if (cfg.intakeFanSpeed > MAX_FAN_SPEED_PCT) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "intakeFanSpeed di luar rentang [0 - %u]: %u", MAX_FAN_SPEED_PCT, cfg.intakeFanSpeed);
+  // 7. Proteksi Mist Maker
+  if (cfg.mistMaxOnDurationSec < MIN_MIST_MAX_ON_SEC || cfg.mistMaxOnDurationSec > MAX_MIST_MAX_ON_SEC) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "mistMaxOnDurationSec di luar rentang [%u - %u]: %u", MIN_MIST_MAX_ON_SEC, MAX_MIST_MAX_ON_SEC, cfg.mistMaxOnDurationSec);
     return false;
   }
-  if (cfg.exhaustFanSpeed > MAX_FAN_SPEED_PCT) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "exhaustFanSpeed di luar rentang [0 - %u]: %u", MAX_FAN_SPEED_PCT, cfg.exhaustFanSpeed);
-    return false;
-  }
-
-  // 11. Verifikasi Pewaktuan (0 - 3600 detik)
-  if (cfg.blowerDelay > MAX_TIMING_SEC) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "blowerDelay di luar rentang [0 - %u]: %u", MAX_TIMING_SEC, cfg.blowerDelay);
-    return false;
-  }
-  if (cfg.mistOff > MAX_TIMING_SEC) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "mistOff di luar rentang [0 - %u]: %u", MAX_TIMING_SEC, cfg.mistOff);
+  if (cfg.mistCooldownSec > MAX_MIST_COOLDOWN_SEC) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "mistCooldownSec di luar rentang [0 - %u]: %u", MAX_MIST_COOLDOWN_SEC, cfg.mistCooldownSec);
     return false;
   }
 
@@ -282,10 +368,12 @@ inline bool validateChamberConfig(const ChamberConfig& cfg, char* errorReason, s
 // PENGECEKAN IDENTITAS KONFIGURASI (DIRTY CHECKING)
 // =====================================================
 inline bool isConfigEqual(const ChamberConfig& a, const ChamberConfig& b) {
-  // Bandingkan seluruh parameter fungsionalitas
   if (a.schemaVersion != b.schemaVersion) return false;
   if (a.status != b.status) return false;
   if (a.operatingMode != b.operatingMode) return false;
+  if (a.mistMakerMode != b.mistMakerMode) return false;
+  if (a.ledHeaterMode != b.ledHeaterMode) return false;
+  if (a.fanMode != b.fanMode) return false;
   if (a.configVersion != b.configVersion) return false;
   if (a.modeVersion != b.modeVersion) return false;
   if (strncmp(a.slaveKey, b.slaveKey, sizeof(a.slaveKey)) != 0) return false;
@@ -298,21 +386,18 @@ inline bool isConfigEqual(const ChamberConfig& a, const ChamberConfig& b) {
   if (a.humidityLower != b.humidityLower) return false;
   if (a.humidityUpper != b.humidityUpper) return false;
 
-  if (a.lightSetpoint != b.lightSetpoint) return false;
-  if (a.lightLower != b.lightLower) return false;
-  if (a.lightUpper != b.lightUpper) return false;
+  if (a.fanVentilationSpeed != b.fanVentilationSpeed) return false;
+  if (a.fanCoolingSpeed != b.fanCoolingSpeed) return false;
 
-  if (a.intakeFanSpeed != b.intakeFanSpeed) return false;
-  if (a.exhaustFanSpeed != b.exhaustFanSpeed) return false;
-
-  if (a.blowerDelay != b.blowerDelay) return false;
-  if (a.mistOff != b.mistOff) return false;
+  if (a.mistMaxOnDurationSec != b.mistMaxOnDurationSec) return false;
+  if (a.mistCooldownSec != b.mistCooldownSec) return false;
 
   return true;
 }
 
 // =====================================================
 // DESERIALISASI & VALIDASI PAYLOAD SETPOINT MQTT
+// Mendukung kontrak v2 & kompatibilitas alias v1
 // =====================================================
 inline bool parseAndValidateSetpointPayload(
   const char* jsonStr,
@@ -342,7 +427,12 @@ inline bool parseAndValidateSetpointPayload(
     return false;
   }
 
-  // 1. Verifikasi field wajib tingkat root: version, slaveKey
+  if (!doc.is<JsonObject>()) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Root payload harus berupa JSON object");
+    return false;
+  }
+
+  // 1. Verifikasi version & slaveKey
   if (doc["version"].isNull()) {
     if (errorReason) snprintf(errorReason, maxErrorLen, "Field 'version' wajib ada");
     return false;
@@ -360,39 +450,40 @@ inline bool parseAndValidateSetpointPayload(
     return false;
   }
 
-  // 2. Proteksi Versi Monotonik (Mencegah rollback konfigurasi dari pesan MQTT basi)
-  // Jika konfigurasi saat ini sudah CONFIRMED, tolak pesan jika versi lebih rendah dari yang sudah tersimpan
+  // 2. Proteksi Versi Monotonik
   if (currentActive.status == CONFIG_STATUS_CONFIRMED && incomingVersion < currentActive.configVersion) {
     if (errorReason) snprintf(errorReason, maxErrorLen, "Versi kedaluwarsa (incoming v%u < active v%u)", incomingVersion, currentActive.configVersion);
     return false;
   }
 
-  // 3. Verifikasi ketersediaan seluruh parameter wajib (Mencegah konfigurasi parsial)
-  // Suhu
+  // 3. Suhu (wajib)
   float tTarget, tLower, tUpper;
-  if (!doc["temp"].isNull()) {
+  if (!doc["temperature"].isNull()) {
+    if (doc["temperature"]["target"].isNull() || doc["temperature"]["lower"].isNull() || doc["temperature"]["upper"].isNull()) {
+      if (errorReason) snprintf(errorReason, maxErrorLen, "Sub-field temperature (target/lower/upper) tidak lengkap");
+      return false;
+    }
+    tTarget = (float)doc["temperature"]["target"];
+    tLower  = (float)doc["temperature"]["lower"];
+    tUpper  = (float)doc["temperature"]["upper"];
+  } else if (!doc["temp"].isNull()) {
     if (doc["temp"]["target"].isNull() || doc["temp"]["lower"].isNull() || doc["temp"]["upper"].isNull()) {
       if (errorReason) snprintf(errorReason, maxErrorLen, "Sub-field temp (target/lower/upper) tidak lengkap");
       return false;
     }
     tTarget = (float)doc["temp"]["target"];
-    tLower = (float)doc["temp"]["lower"];
-    tUpper = (float)doc["temp"]["upper"];
+    tLower  = (float)doc["temp"]["lower"];
+    tUpper  = (float)doc["temp"]["upper"];
   } else if (!doc["tempSetpoint"].isNull() && !doc["tempLower"].isNull() && !doc["tempUpper"].isNull()) {
     tTarget = (float)doc["tempSetpoint"];
-    tLower = (float)doc["tempLower"];
-    tUpper = (float)doc["tempUpper"];
+    tLower  = (float)doc["tempLower"];
+    tUpper  = (float)doc["tempUpper"];
   } else {
     if (errorReason) snprintf(errorReason, maxErrorLen, "Parameter suhu tidak lengkap atau tidak ditemukan");
     return false;
   }
 
-  if (std::isnan(tTarget) || std::isinf(tTarget) || std::isnan(tLower) || std::isinf(tLower) || std::isnan(tUpper) || std::isinf(tUpper)) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "Parameter suhu memuat nilai NaN atau Infinity");
-    return false;
-  }
-
-  // Kelembapan
+  // 4. Kelembapan (wajib)
   float hTarget, hLower, hUpper;
   if (!doc["humidity"].isNull()) {
     if (doc["humidity"]["target"].isNull() || doc["humidity"]["lower"].isNull() || doc["humidity"]["upper"].isNull()) {
@@ -400,80 +491,79 @@ inline bool parseAndValidateSetpointPayload(
       return false;
     }
     hTarget = (float)doc["humidity"]["target"];
-    hLower = (float)doc["humidity"]["lower"];
-    hUpper = (float)doc["humidity"]["upper"];
+    hLower  = (float)doc["humidity"]["lower"];
+    hUpper  = (float)doc["humidity"]["upper"];
   } else if (!doc["humiditySetpoint"].isNull() && !doc["humidityLower"].isNull() && !doc["humidityUpper"].isNull()) {
     hTarget = (float)doc["humiditySetpoint"];
-    hLower = (float)doc["humidityLower"];
-    hUpper = (float)doc["humidityUpper"];
+    hLower  = (float)doc["humidityLower"];
+    hUpper  = (float)doc["humidityUpper"];
   } else {
     if (errorReason) snprintf(errorReason, maxErrorLen, "Parameter kelembapan tidak lengkap atau tidak ditemukan");
     return false;
   }
 
-  if (std::isnan(hTarget) || std::isinf(hTarget) || std::isnan(hLower) || std::isinf(hLower) || std::isnan(hUpper) || std::isinf(hUpper)) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "Parameter kelembapan memuat nilai NaN atau Infinity");
-    return false;
-  }
-
-  // Cahaya
-  uint32_t lTarget, lLower, lUpper;
-  if (!doc["light"].isNull()) {
-    if (doc["light"]["target"].isNull() || doc["light"]["lower"].isNull() || doc["light"]["upper"].isNull()) {
-      if (errorReason) snprintf(errorReason, maxErrorLen, "Sub-field light (target/lower/upper) tidak lengkap");
-      return false;
-    }
-    lTarget = (uint32_t)doc["light"]["target"];
-    lLower = (uint32_t)doc["light"]["lower"];
-    lUpper = (uint32_t)doc["light"]["upper"];
-  } else if (!doc["lightSetpoint"].isNull() && !doc["lightLower"].isNull() && !doc["lightUpper"].isNull()) {
-    lTarget = (uint32_t)doc["lightSetpoint"];
-    lLower = (uint32_t)doc["lightLower"];
-    lUpper = (uint32_t)doc["lightUpper"];
-  } else {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "Parameter cahaya tidak lengkap atau tidak ditemukan");
-    return false;
-  }
-
-  // Ventilasi
-  uint8_t inFan, exFan;
+  // 5. Ventilasi Fan Grup Tunggal (v2 atau alias v1)
+  int fanVent = -1;
+  int fanCool = -1;
   if (!doc["ventilation"].isNull()) {
-    if (doc["ventilation"]["intakeFanSpeed"].isNull() || doc["ventilation"]["exhaustFanSpeed"].isNull()) {
-      if (errorReason) snprintf(errorReason, maxErrorLen, "Sub-field ventilation (intakeFanSpeed/exhaustFanSpeed) tidak lengkap");
+    if (!doc["ventilation"]["fan_ventilation_speed"].isNull() && !doc["ventilation"]["fan_cooling_speed"].isNull()) {
+      fanVent = (int)doc["ventilation"]["fan_ventilation_speed"];
+      fanCool = (int)doc["ventilation"]["fan_cooling_speed"];
+    } else if (!doc["ventilation"]["intakeFanSpeed"].isNull() && !doc["ventilation"]["exhaustFanSpeed"].isNull()) {
+      // Kompatibilitas transisi v1: gunakan kecepatan terendah sebagai ventilation dan maksimal 100 sebagai cooling
+      int inSpd = (int)doc["ventilation"]["intakeFanSpeed"];
+      int exSpd = (int)doc["ventilation"]["exhaustFanSpeed"];
+      fanVent = (inSpd > exSpd) ? inSpd : exSpd;
+      fanCool = (fanVent > 100) ? fanVent : 100;
+    } else {
+      if (errorReason) snprintf(errorReason, maxErrorLen, "Sub-field ventilation tidak lengkap");
       return false;
     }
-    inFan = (uint8_t)(int)doc["ventilation"]["intakeFanSpeed"];
-    exFan = (uint8_t)(int)doc["ventilation"]["exhaustFanSpeed"];
-  } else if (!doc["intakeFanSpeed"].isNull() && !doc["exhaustFanSpeed"].isNull()) {
-    inFan = (uint8_t)(int)doc["intakeFanSpeed"];
-    exFan = (uint8_t)(int)doc["exhaustFanSpeed"];
+  } else if (!doc["fan_ventilation_speed"].isNull() && !doc["fan_cooling_speed"].isNull()) {
+    fanVent = (int)doc["fan_ventilation_speed"];
+    fanCool = (int)doc["fan_cooling_speed"];
   } else {
     if (errorReason) snprintf(errorReason, maxErrorLen, "Parameter ventilasi tidak lengkap atau tidak ditemukan");
     return false;
   }
 
-  // Pewaktuan
-  uint16_t bDelay, mOff;
-  if (!doc["timing"].isNull()) {
-    if (doc["timing"]["blowerDelay"].isNull() || doc["timing"]["mistOff"].isNull()) {
-      if (errorReason) snprintf(errorReason, maxErrorLen, "Sub-field timing (blowerDelay/mistOff) tidak lengkap");
-      return false;
-    }
-    bDelay = (uint16_t)(int)doc["timing"]["blowerDelay"];
-    mOff = (uint16_t)(int)doc["timing"]["mistOff"];
-  } else if (!doc["blowerDelay"].isNull() && !doc["mistOff"].isNull()) {
-    bDelay = (uint16_t)(int)doc["blowerDelay"];
-    mOff = (uint16_t)(int)doc["mistOff"];
-  } else {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "Parameter pewaktuan tidak lengkap atau tidak ditemukan");
+  if (fanVent < 0 || fanVent > 100 || fanCool < 0 || fanCool > 100) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Kecepatan fan di luar rentang [0 - 100]");
     return false;
   }
 
-  // 4. Bangun kandidat konfigurasi lengkap
+  // 6. Proteksi Mist Maker (v2 atau alias v1 timing)
+  int maxOnSec = -1;
+  int cooldownSec = -1;
+  if (!doc["mist_maker"].isNull()) {
+    if (doc["mist_maker"]["max_on_duration_seconds"].isNull() || doc["mist_maker"]["cooldown_seconds"].isNull()) {
+      if (errorReason) snprintf(errorReason, maxErrorLen, "Sub-field mist_maker (max_on_duration_seconds/cooldown_seconds) tidak lengkap");
+      return false;
+    }
+    maxOnSec    = (int)doc["mist_maker"]["max_on_duration_seconds"];
+    cooldownSec = (int)doc["mist_maker"]["cooldown_seconds"];
+  } else if (!doc["timing"].isNull() && !doc["timing"]["mistOff"].isNull()) {
+    // Kompatibilitas transisi v1
+    maxOnSec    = currentActive.mistMaxOnDurationSec > 0 ? currentActive.mistMaxOnDurationSec : 60;
+    cooldownSec = (int)doc["timing"]["mistOff"];
+  } else if (!doc["max_on_duration_seconds"].isNull() && !doc["cooldown_seconds"].isNull()) {
+    maxOnSec    = (int)doc["max_on_duration_seconds"];
+    cooldownSec = (int)doc["cooldown_seconds"];
+  } else {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Parameter mist_maker (max_on_duration_seconds/cooldown_seconds) tidak lengkap");
+    return false;
+  }
+
+  if (maxOnSec < 0 || cooldownSec < 0) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Parameter durasi mist_maker tidak boleh negatif");
+    return false;
+  }
+
+  // 7. Bangun kandidat konfigurasi lengkap
   ChamberConfig candidate = currentActive;
   candidate.magic = CONFIG_MAGIC;
   candidate.schemaVersion = CURRENT_CONFIG_SCHEMA_VERSION;
-  candidate.status = CONFIG_STATUS_CONFIRMED; // Status resmi terkonfirmasi dari backend
+  candidate.status = CONFIG_STATUS_CONFIRMED;
   candidate.configVersion = incomingVersion;
   strncpy(candidate.slaveKey, currentActive.slaveKey, sizeof(candidate.slaveKey) - 1);
   candidate.slaveKey[sizeof(candidate.slaveKey) - 1] = '\0';
@@ -486,22 +576,18 @@ inline bool parseAndValidateSetpointPayload(
   candidate.humidityLower = hLower;
   candidate.humidityUpper = hUpper;
 
-  candidate.lightSetpoint = lTarget;
-  candidate.lightLower = lLower;
-  candidate.lightUpper = lUpper;
+  candidate.fanVentilationSpeed = (uint8_t)fanVent;
+  candidate.fanCoolingSpeed = (uint8_t)fanCool;
 
-  candidate.intakeFanSpeed = inFan;
-  candidate.exhaustFanSpeed = exFan;
+  candidate.mistMaxOnDurationSec = (uint16_t)maxOnSec;
+  candidate.mistCooldownSec = (uint16_t)cooldownSec;
 
-  candidate.blowerDelay = bDelay;
-  candidate.mistOff = mOff;
-
-  // 5. Validasi batas rentang fisik dan relasi batas (lower <= target <= upper)
+  // 8. Validasi fisik & relasional
   if (!validateChamberConfig(candidate, errorReason, maxErrorLen)) {
     return false;
   }
 
-  // 6. Hardening: Cek jika versi sama persis dengan konfigurasi aktif yang sudah CONFIRMED
+  // 9. Proteksi konflik versi sama
   if (currentActive.status == CONFIG_STATUS_CONFIRMED && incomingVersion == currentActive.configVersion) {
     if (!isConfigEqual(candidate, currentActive)) {
       if (errorReason) {
@@ -511,18 +597,14 @@ inline bool parseAndValidateSetpointPayload(
     }
   }
 
+  candidate.checksum = calculateConfigCRC32(&candidate);
   outConfig = candidate;
   return true;
 }
 
 // =====================================================
-// PARSER & VALIDASI PAYLOAD MQTT OPERATING MODE (TAHAP 4)
+// PARSER & VALIDASI PAYLOAD MQTT OPERATING MODE
 // Topik: GerminationChamber/{slaveKey}/mode
-// Kontrak:
-//   - slaveKey: string (harus cocok dengan slaveKey lokal)
-//   - mode: string ('auto' atau 'manual', tidak case-sensitive)
-//   - version: unsigned integer > 0 (monotonik)
-//   - timestamp: number (opsional metadata waktu)
 // =====================================================
 inline bool parseAndValidateModePayload(
     const char* jsonStr,
@@ -544,9 +626,8 @@ inline bool parseAndValidateModePayload(
     return false;
   }
 
-  // Hardening: Batasi ukuran maksimum payload JSON
   if (strlen(jsonStr) > maxPayloadBytes) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "Ukuran payload melebihi batas %u bytes (%u bytes)", (unsigned int)maxPayloadBytes, (unsigned int)strlen(jsonStr));
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Ukuran payload melebihi batas %u bytes", (unsigned int)maxPayloadBytes);
     return false;
   }
 
@@ -563,47 +644,35 @@ inline bool parseAndValidateModePayload(
   }
 
   // 1. Validasi slaveKey
-  if (doc["slaveKey"].isNull()) {
+  if (doc["slaveKey"].isNull() || !doc["slaveKey"].is<const char*>()) {
     if (errorReason) snprintf(errorReason, maxErrorLen, "Field 'slaveKey' wajib diisi");
     return false;
   }
   const char* incomingSlave = doc["slaveKey"];
   if (strcmp(incomingSlave, currentActive.slaveKey) != 0) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "slaveKey mismatch: topik/aktif '%s' vs payload '%s'", currentActive.slaveKey, incomingSlave);
+    if (errorReason) snprintf(errorReason, maxErrorLen, "slaveKey mismatch: aktif '%s' vs payload '%s'", currentActive.slaveKey, incomingSlave);
     return false;
   }
 
-  // 2. Validasi mode ("auto" atau "manual")
+  // 2. Validasi mode ("AUTO" atau "MANUAL", case-insensitive)
   if (doc["mode"].isNull() || !doc["mode"].is<const char*>()) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "Field 'mode' wajib diisi berupa string ('auto' atau 'manual')");
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Field 'mode' wajib diisi ('AUTO' atau 'MANUAL')");
     return false;
   }
   const char* modeStr = doc["mode"];
   uint8_t candidateMode = MODE_MANUAL;
-  auto equalsIgnoreCase = [](const char* a, const char* b) -> bool {
-    if (!a || !b) return false;
-    while (*a && *b) {
-      char ca = (*a >= 'A' && *a <= 'Z') ? (*a + ('a' - 'A')) : *a;
-      char cb = (*b >= 'A' && *b <= 'Z') ? (*b + ('a' - 'A')) : *b;
-      if (ca != cb) return false;
-      a++;
-      b++;
-    }
-    return (*a == '\0' && *b == '\0');
-  };
-
-  if (equalsIgnoreCase(modeStr, "auto")) {
+  if (strEqualsIgnoreCase(modeStr, "auto")) {
     candidateMode = MODE_AUTO;
-  } else if (equalsIgnoreCase(modeStr, "manual")) {
+  } else if (strEqualsIgnoreCase(modeStr, "manual")) {
     candidateMode = MODE_MANUAL;
   } else {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "Mode '%s' tidak dikenal. Hanya 'auto' atau 'manual' yang didukung", modeStr);
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Mode '%s' tidak dikenal. Hanya 'AUTO' atau 'MANUAL'", modeStr);
     return false;
   }
 
-  // 3. Validasi version
+  // 3. Validasi version (> 0)
   if (doc["version"].isNull() || !doc["version"].is<unsigned long>()) {
-    if (errorReason) snprintf(errorReason, maxErrorLen, "Field 'version' wajib diisi berupa integer positif");
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Field 'version' wajib integer positif");
     return false;
   }
   uint32_t incomingVersion = (uint32_t)doc["version"];
@@ -612,28 +681,22 @@ inline bool parseAndValidateModePayload(
     return false;
   }
 
-  // 4. Periksa monotonic versioning
+  // 4. Monotonic versioning
   if (currentActive.modeVersion > 0 && incomingVersion < currentActive.modeVersion) {
-    if (errorReason) {
-      snprintf(errorReason, maxErrorLen, "Versi lama ditolak (incoming v%u < active v%u)", incomingVersion, currentActive.modeVersion);
-    }
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Versi lama ditolak (incoming v%u < active v%u)", incomingVersion, currentActive.modeVersion);
     outVersion = incomingVersion;
     return false;
   }
 
-  // 5. Cek idempoten vs konflik jika versi sama
+  // 5. Idempoten vs Konflik versi sama
   if (currentActive.modeVersion > 0 && incomingVersion == currentActive.modeVersion) {
     if (candidateMode == currentActive.operatingMode) {
-      // Idempoten: versi sama dan mode sama persis
       outIsIdempotentSame = true;
       outMode = candidateMode;
       outVersion = incomingVersion;
       return true;
     } else {
-      // Konflik: versi sama tetapi mode berbeda
-      if (errorReason) {
-        snprintf(errorReason, maxErrorLen, "Konflik versi: v%u sudah aktif dengan mode '%s'", incomingVersion, currentActive.operatingMode == MODE_AUTO ? "auto" : "manual");
-      }
+      if (errorReason) snprintf(errorReason, maxErrorLen, "Konflik versi: v%u sudah aktif dengan mode berbeda", incomingVersion);
       outVersion = incomingVersion;
       return false;
     }
@@ -643,6 +706,248 @@ inline bool parseAndValidateModePayload(
   outVersion = incomingVersion;
   outIsIdempotentSame = false;
   return true;
+}
+
+inline bool parseAndValidateActuatorModePayload(
+    const char* jsonStr,
+    const ChamberConfig& currentActive,
+    ValidatedModeCommand& outCmd,
+    bool& outIsIdempotentSame,
+    char* errorReason,
+    size_t maxErrorLen,
+    size_t maxPayloadBytes = 1024) {
+
+  memset(&outCmd, 0, sizeof(outCmd));
+  outIsIdempotentSame = false;
+  if (errorReason != NULL && maxErrorLen > 0) errorReason[0] = '\0';
+
+  if (jsonStr == NULL || strlen(jsonStr) == 0) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Payload mode kosong");
+    return false;
+  }
+  if (strlen(jsonStr) > maxPayloadBytes) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Ukuran payload melebihi batas %u bytes", (unsigned int)maxPayloadBytes);
+    return false;
+  }
+
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, jsonStr);
+  if (err) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "JSON parse error: %s", err.c_str());
+    return false;
+  }
+  if (!doc.is<JsonObject>()) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Root payload harus berupa JSON object");
+    return false;
+  }
+
+  if (!doc["slaveKey"].isNull()) {
+    if (!doc["slaveKey"].is<const char*>()) {
+      if (errorReason) snprintf(errorReason, maxErrorLen, "Field 'slaveKey' harus string");
+      return false;
+    }
+    const char* incomingSlave = doc["slaveKey"];
+    if (strcmp(incomingSlave, currentActive.slaveKey) != 0) {
+      if (errorReason) snprintf(errorReason, maxErrorLen, "slaveKey mismatch: aktif '%s' vs payload '%s'", currentActive.slaveKey, incomingSlave);
+      return false;
+    }
+  }
+
+  if (!doc["command_id"].isNull()) {
+    if (!doc["command_id"].is<const char*>()) {
+      if (errorReason) snprintf(errorReason, maxErrorLen, "Field 'command_id' harus string");
+      return false;
+    }
+    const char* cid = doc["command_id"];
+    const size_t cidLen = strlen(cid);
+    if (cidLen == 0 || cidLen > MAX_COMMAND_ID_LEN) {
+      if (errorReason) snprintf(errorReason, maxErrorLen, "Panjang 'command_id' tidak valid (wajib 1-39 karakter)");
+      return false;
+    }
+    memcpy(outCmd.commandId, cid, cidLen);
+    outCmd.commandId[cidLen] = '\0';
+  }
+
+  if (doc["mode"].isNull() || !doc["mode"].is<const char*>()) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Field 'mode' wajib diisi ('AUTO' atau 'MANUAL')");
+    return false;
+  }
+  const char* modeStr = doc["mode"];
+  if (strEqualsIgnoreCase(modeStr, "auto")) {
+    outCmd.mode = MODE_AUTO;
+  } else if (strEqualsIgnoreCase(modeStr, "manual")) {
+    outCmd.mode = MODE_MANUAL;
+  } else {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Mode '%s' tidak dikenal. Hanya 'AUTO' atau 'MANUAL'", modeStr);
+    return false;
+  }
+
+  outCmd.isGlobal = true;
+  outCmd.target = ACTUATOR_NONE;
+  if (!doc["actuator"].isNull()) {
+    if (!doc["actuator"].is<const char*>()) {
+      if (errorReason) snprintf(errorReason, maxErrorLen, "Field 'actuator' harus string");
+      return false;
+    }
+    const char* actStr = doc["actuator"];
+    if (strEqualsIgnoreCase(actStr, "mist_maker")) {
+      outCmd.target = ACTUATOR_MIST_MAKER;
+      outCmd.isGlobal = false;
+    } else if (strEqualsIgnoreCase(actStr, "led_heater")) {
+      outCmd.target = ACTUATOR_LED_HEATER;
+      outCmd.isGlobal = false;
+    } else if (strEqualsIgnoreCase(actStr, "fan") || strEqualsIgnoreCase(actStr, "fan_group")) {
+      outCmd.target = ACTUATOR_FAN;
+      outCmd.isGlobal = false;
+    } else if (strEqualsIgnoreCase(actStr, "all") || strEqualsIgnoreCase(actStr, "operating_mode")) {
+      outCmd.target = ACTUATOR_NONE;
+      outCmd.isGlobal = true;
+    } else {
+      if (errorReason) snprintf(errorReason, maxErrorLen, "Aktuator mode '%s' tidak didukung (hanya mist_maker, led_heater, fan)", actStr);
+      return false;
+    }
+  }
+
+  if (!doc["version"].isNull()) {
+    if (!doc["version"].is<unsigned long>()) {
+      if (errorReason) snprintf(errorReason, maxErrorLen, "Field 'version' wajib integer positif");
+      return false;
+    }
+    uint32_t incomingVersion = (uint32_t)doc["version"];
+    if (incomingVersion == 0) {
+      if (errorReason) snprintf(errorReason, maxErrorLen, "Versi mode harus positif (> 0)");
+      return false;
+    }
+    outCmd.version = incomingVersion;
+
+    if (currentActive.modeVersion > 0 && incomingVersion < currentActive.modeVersion) {
+      if (errorReason) snprintf(errorReason, maxErrorLen, "Versi lama ditolak (incoming v%u < active v%u)", incomingVersion, currentActive.modeVersion);
+      return false;
+    }
+
+    uint8_t currentTargetMode = currentActive.operatingMode;
+    if (!outCmd.isGlobal) {
+      if (outCmd.target == ACTUATOR_MIST_MAKER) currentTargetMode = currentActive.mistMakerMode;
+      else if (outCmd.target == ACTUATOR_LED_HEATER) currentTargetMode = currentActive.ledHeaterMode;
+      else if (outCmd.target == ACTUATOR_FAN) currentTargetMode = currentActive.fanMode;
+    }
+
+    if (currentActive.modeVersion > 0 && incomingVersion == currentActive.modeVersion) {
+      if (outCmd.mode == currentTargetMode) {
+        outIsIdempotentSame = true;
+        return true;
+      } else {
+        if (errorReason) snprintf(errorReason, maxErrorLen, "Konflik versi: v%u sudah aktif dengan mode berbeda", incomingVersion);
+        return false;
+      }
+    }
+  } else if (outCmd.commandId[0] == '\0') {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Payload mode wajib menyertakan 'version' atau 'command_id'");
+    return false;
+  }
+
+  return true;
+}
+
+// =====================================================
+// PARSER & VALIDASI PERINTAH MANUAL MQTT (/control)
+// Kontrak v2:
+//   { "command_id": "cmd-001", "actuator": "led_heater"|"mist_maker"|"fan", "value": true|50 }
+// =====================================================
+inline bool parseAndValidateCommandPayload(
+    const char* jsonStr,
+    ValidatedManualCommand& outCmd,
+    char* errorReason,
+    size_t maxErrorLen) {
+
+  memset(&outCmd, 0, sizeof(outCmd));
+  if (errorReason && maxErrorLen > 0) errorReason[0] = '\0';
+
+  if (jsonStr == NULL || strlen(jsonStr) == 0) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Payload kontrol kosong");
+    return false;
+  }
+
+  if (strlen(jsonStr) > 512) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Payload kontrol melebihi batas 512 bytes");
+    return false;
+  }
+
+  JsonDocument doc;
+  DeserializationError err = deserializeJson(doc, jsonStr);
+  if (err) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "JSON parse error: %s", err.c_str());
+    return false;
+  }
+
+  if (!doc.is<JsonObject>()) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Payload kontrol harus berupa JSON object");
+    return false;
+  }
+
+  // 1. Validasi command_id (wajib untuk tracking ACK & deduplikasi)
+  if (doc["command_id"].isNull() || !doc["command_id"].is<const char*>()) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Field 'command_id' wajib diisi berupa string");
+    return false;
+  }
+  const char* cmdId = doc["command_id"];
+  const size_t cmdIdLen = strlen(cmdId);
+  if (cmdIdLen == 0 || cmdIdLen > MAX_COMMAND_ID_LEN) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Panjang 'command_id' tidak valid (wajib 1-39 karakter)");
+    return false;
+  }
+  memcpy(outCmd.commandId, cmdId, cmdIdLen);
+  outCmd.commandId[cmdIdLen] = '\0';
+
+  // 2. Validasi actuator
+  if (doc["actuator"].isNull() || !doc["actuator"].is<const char*>()) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Field 'actuator' wajib diisi");
+    return false;
+  }
+  const char* actName = doc["actuator"];
+
+  if (doc["value"].isNull()) {
+    if (errorReason) snprintf(errorReason, maxErrorLen, "Field 'value' wajib diisi");
+    return false;
+  }
+
+  if (strcmp(actName, "led_heater") == 0) {
+    if (!doc["value"].is<bool>()) {
+      if (errorReason) snprintf(errorReason, maxErrorLen, "Value untuk 'led_heater' harus boolean (true/false)");
+      return false;
+    }
+    outCmd.target = ACTUATOR_LED_HEATER;
+    outCmd.boolValue = doc["value"].as<bool>();
+    return true;
+  }
+
+  if (strcmp(actName, "mist_maker") == 0) {
+    if (!doc["value"].is<bool>()) {
+      if (errorReason) snprintf(errorReason, maxErrorLen, "Value untuk 'mist_maker' harus boolean (true/false)");
+      return false;
+    }
+    outCmd.target = ACTUATOR_MIST_MAKER;
+    outCmd.boolValue = doc["value"].as<bool>();
+    return true;
+  }
+
+  if (strcmp(actName, "fan") == 0) {
+    if (doc["value"].is<bool>() || !doc["value"].is<int>()) {
+      if (errorReason) snprintf(errorReason, maxErrorLen, "Value untuk 'fan' harus integer (0-100)");
+      return false;
+    }
+    int spd = doc["value"].as<int>();
+    if (spd < 0 || spd > 100) {
+      if (errorReason) snprintf(errorReason, maxErrorLen, "Value untuk 'fan' di luar rentang 0-100 (%d)", spd);
+      return false;
+    }
+    outCmd.target = ACTUATOR_FAN;
+    outCmd.fanSpeed = (uint8_t)spd;
+    return true;
+  }
+
+  if (errorReason) snprintf(errorReason, maxErrorLen, "Aktuator '%s' tidak didukung (hanya led_heater, mist_maker, fan)", actName);
+  return false;
 }
 
 #endif // CHAMBER_CONFIG_H

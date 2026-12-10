@@ -38,12 +38,16 @@ class MqttTelemetryDataSource implements TelemetryDataSource {
         lightLux: 0,
         ambientLightLux: 0,
         lightStatus: 'Offline',
+        hasTemperature: false,
+        hasHumidity: false,
+        hasLight: false,
         waterLevel: WaterLevelTelemetry(
           slaveKey: slaveKey,
           percentage: 0,
           status: 'Offline',
           description: 'Sensor tidak terhubung',
           isOffline: true,
+          isAvailable: false,
         ),
       );
     }
@@ -58,28 +62,67 @@ class MqttTelemetryDataSource implements TelemetryDataSource {
             : 'Offline')
         : (hasData ? 'Within range' : 'Belum ada data sensor');
 
+    final bool isWaterAvailable = hasData && s.hasWaterLevel;
+    final String waterStatus;
+    final String waterDescription;
+
+    if (!isOnline) {
+      waterStatus = defaultStatus;
+      waterDescription = 'Sensor tidak terhubung';
+    } else if (!hasData) {
+      waterStatus = defaultStatus;
+      waterDescription = 'Belum ada data sensor';
+    } else if (!s.hasWaterLevel) {
+      waterStatus = 'Tidak Terpasang';
+      waterDescription = 'Sensor tidak terpasang';
+    } else {
+      waterStatus = 'Normal';
+      waterDescription = 'Bak air / Mist Maker';
+    }
+
+    final waterLevelTelemetry = WaterLevelTelemetry(
+      slaveKey: slaveKey,
+      percentage: isWaterAvailable ? s.waterLevel : 0,
+      status: waterStatus,
+      description: waterDescription,
+      isOffline: !isOnline,
+      isAvailable: isWaterAvailable,
+    );
+
+    final bool tempValid = hasData && (s.hasSuhu1 || s.hasSuhu2);
+    final bool humValid = hasData && (s.hasKelembaban1 || s.hasKelembaban2);
+    final bool lightValid = hasData && s.hasLight;
+    final bool soilValid = hasData && s.hasSoilMoisture;
+
     return ChamberTelemetry(
       slaveKey: slaveKey,
       isOffline: !isOnline,
-      temperature: hasData ? s.suhuAverage : 0.0,
-      sensor1Temperature: hasData ? s.suhu1 : 0.0,
-      sensor2Temperature: hasData ? s.suhu2 : 0.0,
-      temperatureStatus: defaultStatus,
-      humidity: hasData ? s.kelembabanAverage.round() : 0,
-      sensor1Humidity: hasData ? s.kelembaban1.round() : 0,
-      sensor2Humidity: hasData ? s.kelembaban2.round() : 0,
-      humidityStatus: defaultStatus,
-      lightLux: hasData ? s.cahaya : 0,
-      ambientLightLux: hasData ? s.cahaya : 0,
-      lightStatus: defaultStatus,
-      waterLevel: WaterLevelTelemetry(
-        slaveKey: slaveKey,
-        percentage: hasData ? s.waterLevel : 0,
-        status: isOnline && hasData ? 'Normal' : defaultStatus,
-        description:
-            hasData ? 'Bak air / Mist Maker' : 'Belum ada data sensor',
-        isOffline: !isOnline,
-      ),
+      temperature: tempValid ? s.suhuAverage : 0.0,
+      sensor1Temperature: tempValid ? s.suhu1 : 0.0,
+      sensor2Temperature: (hasData && s.hasSuhu2) ? s.suhu2 : 0.0,
+      temperatureStatus: tempValid ? defaultStatus : (hasData ? 'Sensor Error' : defaultStatus),
+      humidity: humValid ? s.kelembabanAverage.round() : 0,
+      humidityExact: humValid && slave.schemaVersion >= 2 ? s.kelembabanAverage : null,
+      sensor1Humidity: humValid ? s.kelembaban1.round() : 0,
+      sensor2Humidity: (hasData && s.hasKelembaban2) ? s.kelembaban2.round() : 0,
+      humidityStatus: humValid ? defaultStatus : (hasData ? 'Sensor Error' : defaultStatus),
+      lightLux: lightValid ? s.cahaya : 0,
+      ambientLightLux: lightValid ? s.cahaya : 0,
+      lightStatus: lightValid ? defaultStatus : (hasData ? 'Sensor Error' : defaultStatus),
+      waterLevel: waterLevelTelemetry,
+      lightLuxExact: lightValid ? s.lightLux : null,
+      soilMoistureRaw: soilValid ? s.soilMoistureRaw : null,
+      soilMoisturePercent: soilValid ? s.soilMoisturePercent : null,
+      hasTemperature: tempValid,
+      hasHumidity: humValid,
+      hasLight: lightValid,
+      hasSoilMoisture: soilValid,
+      aht20Valid: s.validity?.aht20,
+      bh1750Valid: s.validity?.bh1750,
+      soilValid: s.validity?.soilMoisture,
+      controllerMode: slave.controller?.mode,
+      controllerState: slave.controller?.state,
+      safetyOverride: slave.controller?.safetyOverride ?? false,
     );
   }
 

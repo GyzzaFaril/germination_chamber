@@ -328,12 +328,13 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Kartu sensor harus menampilkan state kosong '-- °C' dan '-- %RH', bukan data simulasi dummy
-      expect(find.text('-- °C'), findsWidgets);
-      expect(find.text('-- %RH'), findsWidgets);
-      expect(find.text('-- lux'), findsWidgets);
-      expect(find.text('-- %'), findsWidgets);
-      expect(find.textContaining('Belum ada data sensor'), findsWidgets);
+      // Kartu sensor v2 harus menampilkan state kosong '--' dengan satuan masing-masing, bukan data dummy
+      expect(find.text('--'), findsNWidgets(4));
+      expect(find.text('°C'), findsOneWidget);
+      expect(find.text('%RH'), findsOneWidget);
+      expect(find.text('lux'), findsOneWidget);
+      expect(find.text('ADC'), findsOneWidget);
+      expect(find.textContaining('Belum ada data'), findsWidgets);
     });
 
     testWidgets('MonitoringScreen menampilkan placeholder kosong untuk grafik ketika history API kosong', (tester) async {

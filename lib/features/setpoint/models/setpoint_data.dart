@@ -18,6 +18,12 @@ class SetpointData {
   final int blowerDelay;
   final int mistOff;
 
+  // Schema v2 hardware fields
+  final int fanVentilationSpeed;
+  final int fanCoolingSpeed;
+  final int maxOnDurationSeconds;
+  final int cooldownSeconds;
+
   const SetpointData({
     required this.tempSetpoint,
     required this.tempUpper,
@@ -32,9 +38,13 @@ class SetpointData {
     required this.exhaustFanSpeed,
     required this.blowerDelay,
     required this.mistOff,
+    this.fanVentilationSpeed = 30,
+    this.fanCoolingSpeed = 100,
+    this.maxOnDurationSeconds = 60,
+    this.cooldownSeconds = 120,
   });
 
-  /// Nilai awal default sesuai desain sistem dan Figma
+  /// Nilai awal default sesuai desain sistem & Firmware v2
   factory SetpointData.initial() => const SetpointData(
         tempSetpoint: 28.0,
         tempUpper: 30.0,
@@ -49,6 +59,10 @@ class SetpointData {
         exhaustFanSpeed: 50,
         blowerDelay: 60,
         mistOff: 50,
+        fanVentilationSpeed: 30,
+        fanCoolingSpeed: 100,
+        maxOnDurationSeconds: 60,
+        cooldownSeconds: 120,
       );
 
   SetpointData copyWith({
@@ -65,6 +79,10 @@ class SetpointData {
     int? exhaustFanSpeed,
     int? blowerDelay,
     int? mistOff,
+    int? fanVentilationSpeed,
+    int? fanCoolingSpeed,
+    int? maxOnDurationSeconds,
+    int? cooldownSeconds,
   }) {
     return SetpointData(
       tempSetpoint: tempSetpoint ?? this.tempSetpoint,
@@ -80,6 +98,10 @@ class SetpointData {
       exhaustFanSpeed: exhaustFanSpeed ?? this.exhaustFanSpeed,
       blowerDelay: blowerDelay ?? this.blowerDelay,
       mistOff: mistOff ?? this.mistOff,
+      fanVentilationSpeed: fanVentilationSpeed ?? this.fanVentilationSpeed,
+      fanCoolingSpeed: fanCoolingSpeed ?? this.fanCoolingSpeed,
+      maxOnDurationSeconds: maxOnDurationSeconds ?? this.maxOnDurationSeconds,
+      cooldownSeconds: cooldownSeconds ?? this.cooldownSeconds,
     );
   }
 
@@ -99,7 +121,11 @@ class SetpointData {
         other.intakeFanSpeed == intakeFanSpeed &&
         other.exhaustFanSpeed == exhaustFanSpeed &&
         other.blowerDelay == blowerDelay &&
-        other.mistOff == mistOff;
+        other.mistOff == mistOff &&
+        other.fanVentilationSpeed == fanVentilationSpeed &&
+        other.fanCoolingSpeed == fanCoolingSpeed &&
+        other.maxOnDurationSeconds == maxOnDurationSeconds &&
+        other.cooldownSeconds == cooldownSeconds;
   }
 
   @override
@@ -117,6 +143,10 @@ class SetpointData {
         exhaustFanSpeed,
         blowerDelay,
         mistOff,
+        fanVentilationSpeed,
+        fanCoolingSpeed,
+        maxOnDurationSeconds,
+        cooldownSeconds,
       );
 
   /// Deserialisasi dari JSON response backend NestJS (/api/chambers/:slaveKey/setpoints)
@@ -135,6 +165,12 @@ class SetpointData {
       exhaustFanSpeed: (json['exhaustFanSpeed'] as num?)?.toInt() ?? 50,
       blowerDelay: (json['blowerDelay'] as num?)?.toInt() ?? 60,
       mistOff: (json['mistOff'] as num?)?.toInt() ?? 50,
+      fanVentilationSpeed:
+          (json['fanVentilationSpeed'] as num?)?.toInt() ?? 30,
+      fanCoolingSpeed: (json['fanCoolingSpeed'] as num?)?.toInt() ?? 100,
+      maxOnDurationSeconds:
+          (json['maxOnDurationSeconds'] as num?)?.toInt() ?? 60,
+      cooldownSeconds: (json['cooldownSeconds'] as num?)?.toInt() ?? 120,
     );
   }
 
@@ -153,6 +189,10 @@ class SetpointData {
         'exhaustFanSpeed': exhaustFanSpeed,
         'blowerDelay': blowerDelay,
         'mistOff': mistOff,
+        'fanVentilationSpeed': fanVentilationSpeed,
+        'fanCoolingSpeed': fanCoolingSpeed,
+        'maxOnDurationSeconds': maxOnDurationSeconds,
+        'cooldownSeconds': cooldownSeconds,
       };
 
   /// Menghitung diff/perubahan parsial terhadap state tersimpan
@@ -197,6 +237,18 @@ class SetpointData {
     }
     if (mistOff != other.mistOff) {
       map['mistOff'] = mistOff;
+    }
+    if (fanVentilationSpeed != other.fanVentilationSpeed) {
+      map['fanVentilationSpeed'] = fanVentilationSpeed;
+    }
+    if (fanCoolingSpeed != other.fanCoolingSpeed) {
+      map['fanCoolingSpeed'] = fanCoolingSpeed;
+    }
+    if (maxOnDurationSeconds != other.maxOnDurationSeconds) {
+      map['maxOnDurationSeconds'] = maxOnDurationSeconds;
+    }
+    if (cooldownSeconds != other.cooldownSeconds) {
+      map['cooldownSeconds'] = cooldownSeconds;
     }
     return map;
   }

@@ -117,6 +117,21 @@ class SettingsScreen extends StatelessWidget {
                             onTap: () =>
                                 context.go(AppRoutes.settingsChambers),
                           ),
+
+                          const SizedBox(height: 12),
+
+                          // 6. Server & Authentication (Local REST & In-Memory API Key)
+                          SettingsMenuCard(
+                            key: const Key('settings_menu_connection'),
+                            icon: Icons.vpn_key_outlined,
+                            title: 'Server & Authentication',
+                            subtitle:
+                                'Configure local NestJS REST connection and session API Key',
+                            iconColor: const Color(0xFF0284C7),
+                            iconBackgroundColor: const Color(0xFFF0F9FF),
+                            onTap: () =>
+                                context.go(AppRoutes.settingsConnection),
+                          ),
                         ],
                       );
                     },

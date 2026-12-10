@@ -4,6 +4,8 @@ import 'device_mode.dart';
 class DeviceControlState {
   final DeviceMode operatingMode;
   final DeviceMode mistMakerMode;
+  final DeviceMode ledHeaterMode;
+  final DeviceMode fanMode;
   final DeviceMode blowerMode;
   final DeviceMode intakeFanMode;
   final DeviceMode exhaustFanMode;
@@ -18,21 +20,42 @@ class DeviceControlState {
   final bool lampu5On;
   final bool? _lampOn;
 
-  // Status integrasi API / Jaringan
+  // Status integrasi API / Jaringan & Command ACK (v2)
   final bool isLoading;
   final String? errorMessage;
   final String? deliveryStatus;
   final bool? isDelivered;
+  final String? lastCommandId;
+  final String? lastCommandStatus; // PENDING | APPLIED | REJECTED | FAILED | TIMEOUT
+  final String? lastCommandError;
 
-  // Status Sinkronisasi Mode Operasi (Tahap 4)
+  // Status Sinkronisasi Mode Operasi & Safety Controller (v2)
   final String modeSyncStatus;
   final int modeVersion;
   final int modeAckVersion;
   final String? modeSyncError;
   final DeviceMode? confirmedOperatingMode;
+  final String? controllerState;
+  final bool safetyOverride;
+  final bool? physicalOutputsEnabled;
+  final int? mistCooldownRemainingSec;
+  final int? mistOnElapsedSec;
+  final bool hasSyncedModes;
+
+  // Target aktuator yang diminta logika kontrol ESP32 (`requestedActuators` — terpisah dari kondisi fisik)
+  final bool? requestedLedHeater;
+  final bool? requestedMistMaker;
+  final int? requestedFanSpeed;
+
+  // Mode independen aktuator yang dilaporkan langsung oleh feedback ESP32 (`actuatorModes`)
+  final DeviceMode? reportedMistMakerMode;
+  final DeviceMode? reportedLedHeaterMode;
+  final DeviceMode? reportedFanMode;
 
   // Feedback kondisi aktual fisik aktuator (dari database atau MQTT)
   final bool? mistMakerFeedback;
+  final bool? ledHeaterFeedback;
+  final int? fanSpeedFeedback;
   final bool? blowerFeedback;
   final int? intakeFanFeedback;
   final int? exhaustFanFeedback;
@@ -46,6 +69,8 @@ class DeviceControlState {
   const DeviceControlState({
     this.operatingMode = DeviceMode.auto,
     this.mistMakerMode = DeviceMode.auto,
+    DeviceMode? ledHeaterMode,
+    DeviceMode? fanMode,
     this.blowerMode = DeviceMode.auto,
     this.intakeFanMode = DeviceMode.auto,
     this.exhaustFanMode = DeviceMode.auto,
@@ -63,12 +88,29 @@ class DeviceControlState {
     this.errorMessage,
     this.deliveryStatus,
     this.isDelivered,
+    this.lastCommandId,
+    this.lastCommandStatus,
+    this.lastCommandError,
     this.modeSyncStatus = 'DEFAULT_UNCONFIRMED',
     this.modeVersion = 0,
     this.modeAckVersion = 0,
     this.modeSyncError,
     this.confirmedOperatingMode,
+    this.controllerState,
+    this.safetyOverride = false,
+    this.physicalOutputsEnabled,
+    this.mistCooldownRemainingSec,
+    this.mistOnElapsedSec,
+    this.hasSyncedModes = false,
+    this.requestedLedHeater,
+    this.requestedMistMaker,
+    this.requestedFanSpeed,
+    this.reportedMistMakerMode,
+    this.reportedLedHeaterMode,
+    this.reportedFanMode,
     this.mistMakerFeedback,
+    this.ledHeaterFeedback,
+    this.fanSpeedFeedback,
     this.blowerFeedback,
     this.intakeFanFeedback,
     this.exhaustFanFeedback,
@@ -78,7 +120,15 @@ class DeviceControlState {
     this.lampu4Feedback,
     this.lampu5Feedback,
     this.lastFeedbackReported,
-  }) : _lampOn = lampOn;
+  })  : ledHeaterMode = ledHeaterMode ?? operatingMode,
+        fanMode = fanMode ?? intakeFanMode,
+        _lampOn = lampOn;
+
+  /// Status LED Heater (Hardware v2 — Relay CH2 GPIO27)
+  bool get ledHeaterOn => lampOn;
+
+  /// Status Fan grup tunggal (Hardware v2 — Shared PWM GPIO18)
+  int get fanSpeed => intakeFanSpeed;
 
   /// Status lampu tunggal untuk tampilan UI
   bool get lampOn =>
@@ -92,19 +142,17 @@ class DeviceControlState {
       lampu4Feedback == true ||
       lampu5Feedback == true;
 
-  /// Status apakah seluruh aktuator otomatis dalam mode AUTO
+  /// Status apakah ketiga aktuator v2 berada dalam mode AUTO
   bool get isAllAuto =>
       mistMakerMode == DeviceMode.auto &&
-      blowerMode == DeviceMode.auto &&
-      intakeFanMode == DeviceMode.auto &&
-      exhaustFanMode == DeviceMode.auto;
+      ledHeaterMode == DeviceMode.auto &&
+      fanMode == DeviceMode.auto;
 
-  /// Status apakah seluruh aktuator otomatis dalam mode MANUAL
+  /// Status apakah ketiga aktuator v2 berada dalam mode MANUAL
   bool get isAllManual =>
       mistMakerMode == DeviceMode.manual &&
-      blowerMode == DeviceMode.manual &&
-      intakeFanMode == DeviceMode.manual &&
-      exhaustFanMode == DeviceMode.manual;
+      ledHeaterMode == DeviceMode.manual &&
+      fanMode == DeviceMode.manual;
 
   /// Default mock state untuk slave1:
   static const DeviceControlState defaultSlave1 = DeviceControlState(
@@ -156,6 +204,8 @@ class DeviceControlState {
   DeviceControlState copyWith({
     DeviceMode? operatingMode,
     DeviceMode? mistMakerMode,
+    DeviceMode? ledHeaterMode,
+    DeviceMode? fanMode,
     DeviceMode? blowerMode,
     DeviceMode? intakeFanMode,
     DeviceMode? exhaustFanMode,
@@ -174,6 +224,10 @@ class DeviceControlState {
     bool clearErrorMessage = false,
     String? deliveryStatus,
     bool? isDelivered,
+    String? lastCommandId,
+    String? lastCommandStatus,
+    String? lastCommandError,
+    bool clearLastCommandError = false,
     String? modeSyncStatus,
     int? modeVersion,
     int? modeAckVersion,
@@ -181,7 +235,23 @@ class DeviceControlState {
     bool clearModeSyncError = false,
     DeviceMode? confirmedOperatingMode,
     bool clearConfirmedOperatingMode = false,
+    String? controllerState,
+    bool? safetyOverride,
+    bool? physicalOutputsEnabled,
+    int? mistCooldownRemainingSec,
+    int? mistOnElapsedSec,
+    bool? hasSyncedModes,
+    bool? requestedLedHeater,
+    bool? requestedMistMaker,
+    int? requestedFanSpeed,
+    bool clearRequestedActuators = false,
+    DeviceMode? reportedMistMakerMode,
+    DeviceMode? reportedLedHeaterMode,
+    DeviceMode? reportedFanMode,
+    bool clearReportedActuatorModes = false,
     bool? mistMakerFeedback,
+    bool? ledHeaterFeedback,
+    int? fanSpeedFeedback,
     bool? blowerFeedback,
     int? intakeFanFeedback,
     int? exhaustFanFeedback,
@@ -191,10 +261,13 @@ class DeviceControlState {
     bool? lampu4Feedback,
     bool? lampu5Feedback,
     DateTime? lastFeedbackReported,
+    bool clearPhysicalFeedback = false,
   }) {
     return DeviceControlState(
       operatingMode: operatingMode ?? this.operatingMode,
       mistMakerMode: mistMakerMode ?? this.mistMakerMode,
+      ledHeaterMode: ledHeaterMode ?? this.ledHeaterMode,
+      fanMode: fanMode ?? this.fanMode,
       blowerMode: blowerMode ?? this.blowerMode,
       intakeFanMode: intakeFanMode ?? this.intakeFanMode,
       exhaustFanMode: exhaustFanMode ?? this.exhaustFanMode,
@@ -212,6 +285,11 @@ class DeviceControlState {
       errorMessage: clearErrorMessage ? null : (errorMessage ?? this.errorMessage),
       deliveryStatus: deliveryStatus ?? this.deliveryStatus,
       isDelivered: isDelivered ?? this.isDelivered,
+      lastCommandId: lastCommandId ?? this.lastCommandId,
+      lastCommandStatus: lastCommandStatus ?? this.lastCommandStatus,
+      lastCommandError: clearLastCommandError
+          ? null
+          : (lastCommandError ?? this.lastCommandError),
       modeSyncStatus: modeSyncStatus ?? this.modeSyncStatus,
       modeVersion: modeVersion ?? this.modeVersion,
       modeAckVersion: modeAckVersion ?? this.modeAckVersion,
@@ -219,16 +297,68 @@ class DeviceControlState {
       confirmedOperatingMode: clearConfirmedOperatingMode
           ? null
           : (confirmedOperatingMode ?? this.confirmedOperatingMode),
-      mistMakerFeedback: mistMakerFeedback ?? this.mistMakerFeedback,
-      blowerFeedback: blowerFeedback ?? this.blowerFeedback,
-      intakeFanFeedback: intakeFanFeedback ?? this.intakeFanFeedback,
-      exhaustFanFeedback: exhaustFanFeedback ?? this.exhaustFanFeedback,
-      lampu1Feedback: lampu1Feedback ?? this.lampu1Feedback,
-      lampu2Feedback: lampu2Feedback ?? this.lampu2Feedback,
-      lampu3Feedback: lampu3Feedback ?? this.lampu3Feedback,
-      lampu4Feedback: lampu4Feedback ?? this.lampu4Feedback,
-      lampu5Feedback: lampu5Feedback ?? this.lampu5Feedback,
-      lastFeedbackReported: lastFeedbackReported ?? this.lastFeedbackReported,
+      controllerState: controllerState ?? this.controllerState,
+      safetyOverride: safetyOverride ?? this.safetyOverride,
+      physicalOutputsEnabled:
+          physicalOutputsEnabled ?? this.physicalOutputsEnabled,
+      mistCooldownRemainingSec:
+          mistCooldownRemainingSec ?? this.mistCooldownRemainingSec,
+      mistOnElapsedSec: mistOnElapsedSec ?? this.mistOnElapsedSec,
+      hasSyncedModes: hasSyncedModes ?? this.hasSyncedModes,
+      requestedLedHeater: clearRequestedActuators
+          ? null
+          : (requestedLedHeater ?? this.requestedLedHeater),
+      requestedMistMaker: clearRequestedActuators
+          ? null
+          : (requestedMistMaker ?? this.requestedMistMaker),
+      requestedFanSpeed: clearRequestedActuators
+          ? null
+          : (requestedFanSpeed ?? this.requestedFanSpeed),
+      reportedMistMakerMode: clearReportedActuatorModes
+          ? null
+          : (reportedMistMakerMode ?? this.reportedMistMakerMode),
+      reportedLedHeaterMode: clearReportedActuatorModes
+          ? null
+          : (reportedLedHeaterMode ?? this.reportedLedHeaterMode),
+      reportedFanMode: clearReportedActuatorModes
+          ? null
+          : (reportedFanMode ?? this.reportedFanMode),
+      mistMakerFeedback: clearPhysicalFeedback
+          ? null
+          : (mistMakerFeedback ?? this.mistMakerFeedback),
+      ledHeaterFeedback: clearPhysicalFeedback
+          ? null
+          : (ledHeaterFeedback ?? this.ledHeaterFeedback),
+      fanSpeedFeedback: clearPhysicalFeedback
+          ? null
+          : (fanSpeedFeedback ?? this.fanSpeedFeedback),
+      blowerFeedback: clearPhysicalFeedback
+          ? null
+          : (blowerFeedback ?? this.blowerFeedback),
+      intakeFanFeedback: clearPhysicalFeedback
+          ? null
+          : (intakeFanFeedback ?? this.intakeFanFeedback),
+      exhaustFanFeedback: clearPhysicalFeedback
+          ? null
+          : (exhaustFanFeedback ?? this.exhaustFanFeedback),
+      lampu1Feedback: clearPhysicalFeedback
+          ? null
+          : (lampu1Feedback ?? this.lampu1Feedback),
+      lampu2Feedback: clearPhysicalFeedback
+          ? null
+          : (lampu2Feedback ?? this.lampu2Feedback),
+      lampu3Feedback: clearPhysicalFeedback
+          ? null
+          : (lampu3Feedback ?? this.lampu3Feedback),
+      lampu4Feedback: clearPhysicalFeedback
+          ? null
+          : (lampu4Feedback ?? this.lampu4Feedback),
+      lampu5Feedback: clearPhysicalFeedback
+          ? null
+          : (lampu5Feedback ?? this.lampu5Feedback),
+      lastFeedbackReported: clearPhysicalFeedback
+          ? null
+          : (lastFeedbackReported ?? this.lastFeedbackReported),
     );
   }
 }

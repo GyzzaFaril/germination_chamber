@@ -14,5 +14,6 @@ class AppRoutes {
   static const String settingsLanguage = '/settings/language';
   static const String settingsSystemInfo = '/settings/system-info';
   static const String settingsChambers = '/settings/chambers';
+  static const String settingsConnection = '/settings/connection';
   static const String sensor = '/sensor';
 }

@@ -149,11 +149,15 @@ describe('Tahap 4 — Sinkronisasi Mode AUTO/MANUAL Integration Tests', () => {
   // In-memory mock database state
   let dbCommands: Record<string, any>;
   let dbChambers: Record<string, any>;
+  let dbAuditLogs: any[];
+  let nextAuditId = 1;
   let registeredAckHandlers: Map<string, (slaveKey: string, payload: any) => Promise<void> | void>;
 
   beforeEach(() => {
     esp32Device = new MockEsp32Device('slave1');
     registeredAckHandlers = new Map();
+    dbAuditLogs = [];
+    nextAuditId = 1;
 
     dbChambers = {
       slave1: { slave_key: 'slave1', display_name: 'Chamber 1', is_active: 1 },
@@ -226,14 +230,88 @@ describe('Tahap 4 — Sinkronisasi Mode AUTO/MANUAL Integration Tests', () => {
 
         // 6. UPDATE chamber_actuator_commands SET mode_sync_status = 'TIMEOUT' / 'FAILED'
         if (s.includes("SET mode_sync_status = 'TIMEOUT'") || s.includes("SET mode_sync_status = 'FAILED'")) {
-          const key = params[params.length - 1];
-          const error = params.length > 1 ? params[0] : 'Timeout';
           const status = s.includes("'TIMEOUT'") ? 'TIMEOUT' : 'FAILED';
+          const error = params[0];
+          const key = params[1];
           if (dbCommands[key]) {
-            dbCommands[key].mode_sync_status = status;
-            dbCommands[key].mode_sync_error = error;
+            if (status === 'FAILED' || dbCommands[key].mode_sync_status === 'PENDING') {
+              dbCommands[key].mode_sync_status = status;
+              dbCommands[key].mode_sync_error = error;
+            }
           }
           return [{ affectedRows: 1 }];
+        }
+
+        // 6b. SELECT / INSERT / UPDATE chamber_command_audit_logs
+        if (s.includes('FROM chamber_command_audit_logs')) {
+          const [key, cid] = params;
+          if (cid !== undefined && typeof cid === 'string') {
+            const matches = dbAuditLogs.filter((r) => r.slave_key === key && r.command_id === cid);
+            return [matches.slice(-1)];
+          }
+          const matches = dbAuditLogs.filter((r) => r.slave_key === key).reverse();
+          return [matches];
+        }
+
+        if (s.startsWith('INSERT INTO chamber_command_audit_logs')) {
+          const [slave_key, command_id, action_type, actuator, requested_value, statusOrErr, maybeErr] = params;
+          const status = s.includes("'PENDING'")
+            ? 'PENDING'
+            : s.includes("'REJECTED'")
+              ? 'REJECTED'
+              : statusOrErr;
+          const error_reason = s.includes("'REJECTED'") ? statusOrErr : (maybeErr ?? null);
+          const id = nextAuditId++;
+          dbAuditLogs.push({
+            id,
+            slave_key,
+            command_id,
+            action_type,
+            actuator,
+            requested_value,
+            status,
+            error_reason,
+            created_at: new Date(),
+            updated_at: new Date(),
+          });
+          return [{ insertId: id, affectedRows: 1 }];
+        }
+
+        if (s.startsWith('UPDATE chamber_command_audit_logs')) {
+          if (s.includes("SET status = 'FAILED'")) {
+            const [errReason, idOrKey] = params;
+            const target =
+              typeof idOrKey === 'number'
+                ? dbAuditLogs.find((r) => r.id === idOrKey)
+                : [...dbAuditLogs].reverse().find((r) => r.slave_key === idOrKey && r.status === 'PENDING');
+            if (target) {
+              target.status = 'FAILED';
+              target.error_reason = errReason;
+              target.updated_at = new Date();
+            }
+            return [{ affectedRows: target ? 1 : 0 }];
+          }
+          if (s.includes("SET status = 'TIMEOUT'")) {
+            const [errReason, key, cutoff] = params;
+            for (const row of dbAuditLogs) {
+              if (row.slave_key === key && row.status === 'PENDING' && row.created_at <= cutoff) {
+                row.status = 'TIMEOUT';
+                row.error_reason = errReason;
+                row.updated_at = new Date();
+              }
+            }
+            return [{ affectedRows: 1 }];
+          }
+          const [nextSt, errReason, key, maybeCmdId] = params;
+          const target = maybeCmdId
+            ? dbAuditLogs.find((r) => r.slave_key === key && r.command_id === maybeCmdId && r.status === 'PENDING')
+            : [...dbAuditLogs].reverse().find((r) => r.slave_key === key && r.action_type === 'MODE_CHANGE' && r.status === 'PENDING');
+          if (target) {
+            target.status = nextSt;
+            target.error_reason = errReason;
+            target.updated_at = new Date();
+          }
+          return [{ affectedRows: target ? 1 : 0 }];
         }
 
         // 7. Generic UPDATE chamber_actuator_commands
@@ -288,6 +366,7 @@ describe('Tahap 4 — Sinkronisasi Mode AUTO/MANUAL Integration Tests', () => {
 
         return [{ affectedRows: 1 }];
       }),
+      withTransaction: vi.fn(async (fn: any) => fn(mockDatabaseService)),
     };
 
     mockMqttService = {
@@ -500,12 +579,13 @@ describe('Tahap 4 — Sinkronisasi Mode AUTO/MANUAL Integration Tests', () => {
 
     expect(dbCommands['slave1'].mode_sync_status).toBe('PENDING');
 
-    // Tunggu timeout terlewati
+    // Tunggutimeout: sesuaikan created_at audit log juga untuk simulasi 50ms
     await new Promise((r) => setTimeout(r, 60));
 
     const latest = await actuatorsService.getActuators('slave1');
     expect(latest.commands.modeSyncStatus).toBe('TIMEOUT');
     expect(latest.commands.modeSyncError).toContain('tidak merespons ACK dalam batas waktu');
+    expect(dbAuditLogs[0]?.status).toBe('TIMEOUT');
   });
 
   // 11. Backend restart
