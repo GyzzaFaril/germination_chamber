@@ -338,9 +338,9 @@ inline void maintainMQTTConnection(unsigned long currentMillis) {
       Serial.println(" MQTT CONNECTED");
       Serial.println("====================================");
 
-      mqttClient.subscribe(TOPIC_CONTROL);
-      mqttClient.subscribe(TOPIC_SETPOINT);
-      mqttClient.subscribe(TOPIC_MODE);
+      mqttClient.subscribe(TOPIC_CONTROL, 1);
+      mqttClient.subscribe(TOPIC_SETPOINT, 1);
+      mqttClient.subscribe(TOPIC_MODE, 1);
 
       Serial.println("MQTT READY");
       Serial.print("Publish   : "); Serial.println(TOPIC_TELEMETRY);
@@ -391,9 +391,9 @@ inline void maintainMQTTConnection(unsigned long currentMillis) {
     g_mqttWasConnected = true;
     g_mqttRetryInterval = MQTT_RETRY_BASE_MS;
 
-    mqttClient.subscribe(TOPIC_CONTROL);
-    mqttClient.subscribe(TOPIC_SETPOINT);
-    mqttClient.subscribe(TOPIC_MODE);
+    mqttClient.subscribe(TOPIC_CONTROL, 1);
+    mqttClient.subscribe(TOPIC_SETPOINT, 1);
+    mqttClient.subscribe(TOPIC_MODE, 1);
 
     Serial.println("MQTT READY");
     Serial.print("Publish   : "); Serial.println(TOPIC_TELEMETRY);

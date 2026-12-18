@@ -154,6 +154,31 @@ class DeviceControlState {
       ledHeaterMode == DeviceMode.manual &&
       fanMode == DeviceMode.manual;
 
+  /// Teks status aktual LED Heater berdasarkan feedback ESP32 (bukan sekadar target perintah).
+  /// Saat Dry-Run (`physicalOutputsEnabled == false`), output fisik aktual selalu OFF.
+  String actualLedHeaterStatusText({required bool allowMockCommandFallback}) {
+    if (physicalOutputsEnabled == false) return 'OFF';
+    if (ledHeaterFeedback != null) return ledHeaterFeedback! ? 'ON' : 'OFF';
+    if (allowMockCommandFallback) return ledHeaterOn ? 'ON' : 'OFF';
+    return 'N/A';
+  }
+
+  /// Teks status aktual Mist Maker berdasarkan feedback ESP32 (bukan sekadar target perintah).
+  String actualMistMakerStatusText({required bool allowMockCommandFallback}) {
+    if (physicalOutputsEnabled == false) return 'OFF';
+    if (mistMakerFeedback != null) return mistMakerFeedback! ? 'ON' : 'OFF';
+    if (allowMockCommandFallback) return mistMakerOn ? 'ON' : 'OFF';
+    return 'N/A';
+  }
+
+  /// Teks status aktual Fan Group PWM berdasarkan feedback ESP32 (bukan sekadar target perintah).
+  String actualFanSpeedStatusText({required bool allowMockCommandFallback}) {
+    if (physicalOutputsEnabled == false) return '0 %';
+    if (fanSpeedFeedback != null) return '$fanSpeedFeedback %';
+    if (allowMockCommandFallback) return '$fanSpeed %';
+    return 'N/A';
+  }
+
   /// Default mock state untuk slave1:
   static const DeviceControlState defaultSlave1 = DeviceControlState(
     operatingMode: DeviceMode.auto,
@@ -225,7 +250,9 @@ class DeviceControlState {
     String? deliveryStatus,
     bool? isDelivered,
     String? lastCommandId,
+    bool clearLastCommandId = false,
     String? lastCommandStatus,
+    bool clearLastCommandStatus = false,
     String? lastCommandError,
     bool clearLastCommandError = false,
     String? modeSyncStatus,
@@ -285,8 +312,11 @@ class DeviceControlState {
       errorMessage: clearErrorMessage ? null : (errorMessage ?? this.errorMessage),
       deliveryStatus: deliveryStatus ?? this.deliveryStatus,
       isDelivered: isDelivered ?? this.isDelivered,
-      lastCommandId: lastCommandId ?? this.lastCommandId,
-      lastCommandStatus: lastCommandStatus ?? this.lastCommandStatus,
+      lastCommandId:
+          clearLastCommandId ? null : (lastCommandId ?? this.lastCommandId),
+      lastCommandStatus: clearLastCommandStatus
+          ? null
+          : (lastCommandStatus ?? this.lastCommandStatus),
       lastCommandError: clearLastCommandError
           ? null
           : (lastCommandError ?? this.lastCommandError),

@@ -90,7 +90,7 @@ class DeviceControlCard extends StatelessWidget {
           );
 
           // Kolom VALUE dengan fixed width agar rata vertikal
-          final isOff = statusText == 'OFF';
+          final isOff = statusText == 'OFF' || statusText == 'N/A';
           final valueWidget = SizedBox(
             width: 70,
             child: Text(

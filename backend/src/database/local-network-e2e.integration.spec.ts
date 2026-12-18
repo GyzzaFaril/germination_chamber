@@ -129,7 +129,7 @@ describe.skipIf(!hasMosquittoBinaries)(
         'allow_anonymous false',
         `password_file ${pwFile.replace(/\\/g, '/')}`,
         `acl_file ${aclFile.replace(/\\/g, '/')}`,
-        `listener ${mosqPort} 127.0.0.1`,
+        `listener ${mosqPort} 0.0.0.0`,
         'protocol mqtt',
         'max_packet_size 4096',
         'max_keepalive 120',
@@ -452,7 +452,11 @@ describe.skipIf(!hasMosquittoBinaries)(
           const j: any = await (
             await fetch(`${baseUrl}/chambers/slave1/actuators`)
           ).json();
-          return j.commands.modeSyncStatus === 'IN_SYNC';
+          return (
+            j.commands.modeSyncStatus === 'IN_SYNC' &&
+            j.commands.lastCommandId === 'cmd-e2e-fan-mode-1' &&
+            j.commands.lastCommandStatus === 'APPLIED'
+          );
         }, 6000);
 
         const cmdPostRes = await fetch(`${baseUrl}/chambers/slave1/actuators`, {

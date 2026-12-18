@@ -492,6 +492,12 @@ export class ActuatorsService implements OnModuleInit {
 
         if (ackCommandId) {
           await conn.query(
+            `UPDATE chamber_actuator_commands
+             SET last_command_status = ?, last_command_error = ?
+             WHERE slave_key = ? AND last_command_id = ? AND (last_command_status IS NULL OR last_command_status = 'PENDING')`,
+            [nextAuditStatus, errorReason, slaveKey, ackCommandId],
+          );
+          await conn.query(
             `UPDATE chamber_command_audit_logs
              SET status = ?, error_reason = ?, updated_at = CURRENT_TIMESTAMP(3)
              WHERE slave_key = ? AND command_id = ? AND status = 'PENDING'`,
@@ -797,7 +803,7 @@ export class ActuatorsService implements OnModuleInit {
       if (isV2ManualActuatorCmd) {
         const targetAct = String(mqttPayload['actuator']);
         const [modeRows] = await this.databaseService.query<CommandDbRow[]>(
-          'SELECT operating_mode, mist_maker_mode, led_heater_mode, fan_mode FROM chamber_actuator_commands WHERE slave_key = ?',
+          'SELECT operating_mode, mode_sync_status, mist_maker_mode, led_heater_mode, fan_mode FROM chamber_actuator_commands WHERE slave_key = ?',
           [slaveKey],
         );
         if (modeRows && modeRows.length > 0) {
@@ -809,6 +815,23 @@ export class ActuatorsService implements OnModuleInit {
             targetMode = row.led_heater_mode ?? row.operating_mode;
           } else if (targetAct === 'fan') {
             targetMode = row.fan_mode ?? row.operating_mode;
+          }
+          if (row.mode_sync_status === 'DEFAULT_UNCONFIRMED') {
+            const runtimeModes =
+              this.mqttService.getLatestRuntimeState?.(slaveKey)?.actuatorModes;
+            const reportedRaw =
+              targetAct === 'mist_maker'
+                ? runtimeModes?.mistMaker
+                : targetAct === 'led_heater'
+                  ? runtimeModes?.ledHeater
+                  : targetAct === 'fan'
+                    ? runtimeModes?.fan
+                    : null;
+            if (reportedRaw === 'MANUAL') {
+              targetMode = 'manual';
+            } else if (reportedRaw === 'AUTO') {
+              targetMode = 'auto';
+            }
           }
           if (targetMode === 'auto') {
             const autoRejectMsg = `Perintah manual ditolak: Aktuator '${targetAct}' / Chamber dalam mode AUTO. Ubah ke mode MANUAL terlebih dahulu.`;
@@ -937,10 +960,17 @@ export class ActuatorsService implements OnModuleInit {
           }
           try {
             await this.databaseService.withTransaction(async (conn) => {
-              await conn.query(
-                "UPDATE chamber_actuator_commands SET mode_sync_status = 'FAILED', mode_sync_error = ? WHERE slave_key = ?",
-                [modeFailReason, slaveKey],
-              );
+              if (isPerActuatorMode && commandId) {
+                await conn.query(
+                  "UPDATE chamber_actuator_commands SET mode_sync_status = 'FAILED', mode_sync_error = ?, last_command_status = 'FAILED', last_command_error = ? WHERE slave_key = ?",
+                  [modeFailReason, modeFailReason, slaveKey],
+                );
+              } else {
+                await conn.query(
+                  "UPDATE chamber_actuator_commands SET mode_sync_status = 'FAILED', mode_sync_error = ? WHERE slave_key = ?",
+                  [modeFailReason, slaveKey],
+                );
+              }
               await this.markAuditRowFailed(
                 conn,
                 auditLogId,
@@ -1437,7 +1467,11 @@ export class ActuatorsService implements OnModuleInit {
             updates['mist_maker_mode'] = rawMode;
             updates['mist_maker_command'] = 0;
             if (dto.value === undefined) {
-              ensureCommandId();
+              const cid = ensureCommandId();
+              updates['last_command_id'] = cid;
+              updates['last_command_status'] = 'PENDING';
+              updates['last_command_error'] = null;
+              updates['last_command_requested_at'] = new Date();
               modeTarget = { actuator: 'mist_maker', mode: rawMode };
             }
           }
@@ -1468,7 +1502,11 @@ export class ActuatorsService implements OnModuleInit {
             updates['led_heater_command'] = 0;
             updates['lampu1_command'] = 0;
             if (dto.value === undefined) {
-              ensureCommandId();
+              const cid = ensureCommandId();
+              updates['last_command_id'] = cid;
+              updates['last_command_status'] = 'PENDING';
+              updates['last_command_error'] = null;
+              updates['last_command_requested_at'] = new Date();
               modeTarget = { actuator: 'led_heater', mode: rawMode };
             }
           }
@@ -1507,7 +1545,11 @@ export class ActuatorsService implements OnModuleInit {
               updates['exhaust_fan_speed'] = 0;
             }
             if (dto.value === undefined) {
-              ensureCommandId();
+              const cid = ensureCommandId();
+              updates['last_command_id'] = cid;
+              updates['last_command_status'] = 'PENDING';
+              updates['last_command_error'] = null;
+              updates['last_command_requested_at'] = new Date();
               modeTarget = { actuator: 'fan', mode: rawMode };
             }
           }
@@ -1645,9 +1687,13 @@ export class ActuatorsService implements OnModuleInit {
       if (mmMode !== 'auto' && mmMode !== 'manual') {
         throw new BadRequestException("mistMakerMode harus 'auto' atau 'manual'");
       }
+      const cid = ensureCommandId();
       updates['mist_maker_mode'] = mmMode;
+      updates['last_command_id'] = cid;
+      updates['last_command_status'] = 'PENDING';
+      updates['last_command_error'] = null;
+      updates['last_command_requested_at'] = new Date();
       modeTarget = { actuator: 'mist_maker', mode: mmMode };
-      ensureCommandId();
     }
 
     const lhMode = dto.ledHeaterMode ?? dto.led_heater_mode;
@@ -1655,9 +1701,13 @@ export class ActuatorsService implements OnModuleInit {
       if (lhMode !== 'auto' && lhMode !== 'manual') {
         throw new BadRequestException("ledHeaterMode harus 'auto' atau 'manual'");
       }
+      const cid = ensureCommandId();
       updates['led_heater_mode'] = lhMode;
+      updates['last_command_id'] = cid;
+      updates['last_command_status'] = 'PENDING';
+      updates['last_command_error'] = null;
+      updates['last_command_requested_at'] = new Date();
       modeTarget = { actuator: 'led_heater', mode: lhMode };
-      ensureCommandId();
     }
 
     const fnMode = dto.fanMode ?? dto.fan_mode;
@@ -1665,6 +1715,7 @@ export class ActuatorsService implements OnModuleInit {
       if (fnMode !== 'auto' && fnMode !== 'manual') {
         throw new BadRequestException("fanMode harus 'auto' atau 'manual'");
       }
+      const cid = ensureCommandId();
       updates['fan_mode'] = fnMode;
       updates['intake_fan_mode'] = fnMode;
       updates['exhaust_fan_mode'] = fnMode;
@@ -1673,8 +1724,11 @@ export class ActuatorsService implements OnModuleInit {
         updates['intake_fan_speed'] = 0;
         updates['exhaust_fan_speed'] = 0;
       }
+      updates['last_command_id'] = cid;
+      updates['last_command_status'] = 'PENDING';
+      updates['last_command_error'] = null;
+      updates['last_command_requested_at'] = new Date();
       modeTarget = { actuator: 'fan', mode: fnMode };
-      ensureCommandId();
     }
 
     const mmCmd =

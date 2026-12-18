@@ -13,6 +13,7 @@ import '../../device_control/widgets/operating_mode_selector.dart';
 import '../../devices/services/device_controller.dart';
 import '../../devices/widgets/device_selector.dart';
 import '../../notifications/widgets/notification_bell_button.dart';
+import '../../sensor/services/telemetry_service.dart';
 import '../../setpoint/models/setpoint_data.dart';
 import '../../setpoint/models/setpoint_v2_validator.dart';
 import '../../setpoint/services/setpoint_api_service.dart';
@@ -868,12 +869,13 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                         ),
                       ),
 
-                    if (!(DeviceController
-                            .instance
-                            .selectedSlave
-                            .controller
-                            ?.physicalOutputsEnabled ??
-                        true))
+                    if ((controlState.physicalOutputsEnabled ??
+                            DeviceController
+                                .instance
+                                .selectedSlave
+                                .controller
+                                ?.physicalOutputsEnabled) ==
+                        false)
                       Container(
                         key: const Key('control_dry_run_banner'),
                         margin: const EdgeInsets.only(bottom: 12),
@@ -1133,10 +1135,20 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                       key: const Key('actuator_card_led_heater'),
                       title: 'LED Heater',
                       description:
-                          'Temp control (GPIO 27) • Actual: ${controlState.ledHeaterFeedback == null ? "Unreported" : (controlState.ledHeaterFeedback! ? "ON" : "OFF")}${controlState.requestedLedHeater != null ? " • Requested: ${controlState.requestedLedHeater! ? "ON" : "OFF"}" : ""}${controlState.safetyOverride ? " • Safety Override" : ""}',
+                          'Temp control (GPIO 27) • Actual: ${controlState.ledHeaterFeedback == null ? ((controlState.physicalOutputsEnabled ?? slave.controller?.physicalOutputsEnabled) == false ? "OFF (Dry-Run)" : "Unreported") : (controlState.ledHeaterFeedback! ? "ON" : "OFF")}${controlState.requestedLedHeater != null ? " • Requested: ${controlState.requestedLedHeater! ? "ON" : "OFF"}" : ""} • Target: ${controlState.ledHeaterOn ? "ON" : "OFF"}${controlState.safetyOverride ? " • Safety Override" : ""}',
                       isLamp: true,
                       isAutoMode: controlState.ledHeaterMode == DeviceMode.auto,
-                      statusText: controlState.ledHeaterOn ? 'ON' : 'OFF',
+                      statusText: controlState.actualLedHeaterStatusText(
+                        allowMockCommandFallback:
+                            TelemetryService.isMockDataSource &&
+                                DeviceControlController.instance.apiService ==
+                                    null &&
+                                controlState.lastFeedbackReported == null &&
+                                (controlState.physicalOutputsEnabled ??
+                                        slave.controller
+                                            ?.physicalOutputsEnabled) ==
+                                    null,
+                      ),
                       controlType: DeviceControlType.toggle,
                       isOn: controlState.ledHeaterOn,
                       onModeToggle: (isAuto) {
@@ -1158,10 +1170,20 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                       key: const Key('actuator_card_mist_maker'),
                       title: 'Mist Maker',
                       description:
-                          'Humidity control (GPIO 26) • Actual: ${controlState.mistMakerFeedback == null ? "Unreported" : (controlState.mistMakerFeedback! ? "ON" : "OFF")}${controlState.requestedMistMaker != null ? " • Requested: ${controlState.requestedMistMaker! ? "ON" : "OFF"}" : ""} • Max ON: ${_savedState.maxOnDurationSeconds}s • Cooldown: ${(controlState.mistCooldownRemainingSec ?? 0) > 0 ? "${controlState.mistCooldownRemainingSec}s rem" : "${_savedState.cooldownSeconds}s"}${controlState.safetyOverride ? " • Safety Override" : ""}',
+                          'Humidity control (GPIO 26) • Actual: ${controlState.mistMakerFeedback == null ? ((controlState.physicalOutputsEnabled ?? slave.controller?.physicalOutputsEnabled) == false ? "OFF (Dry-Run)" : "Unreported") : (controlState.mistMakerFeedback! ? "ON" : "OFF")}${controlState.requestedMistMaker != null ? " • Requested: ${controlState.requestedMistMaker! ? "ON" : "OFF"}" : ""} • Target: ${controlState.mistMakerOn ? "ON" : "OFF"} • Max ON: ${_savedState.maxOnDurationSeconds}s • Cooldown: ${(controlState.mistCooldownRemainingSec ?? 0) > 0 ? "${controlState.mistCooldownRemainingSec}s rem" : "${_savedState.cooldownSeconds}s"}${controlState.safetyOverride ? " • Safety Override" : ""}',
                       isMistMaker: true,
                       isAutoMode: controlState.mistMakerMode == DeviceMode.auto,
-                      statusText: controlState.mistMakerOn ? 'ON' : 'OFF',
+                      statusText: controlState.actualMistMakerStatusText(
+                        allowMockCommandFallback:
+                            TelemetryService.isMockDataSource &&
+                                DeviceControlController.instance.apiService ==
+                                    null &&
+                                controlState.lastFeedbackReported == null &&
+                                (controlState.physicalOutputsEnabled ??
+                                        slave.controller
+                                            ?.physicalOutputsEnabled) ==
+                                    null,
+                      ),
                       controlType: DeviceControlType.toggle,
                       isOn: controlState.mistMakerOn,
                       onModeToggle: (isAuto) {
@@ -1183,10 +1205,20 @@ class _ControlSetpointScreenState extends State<ControlSetpointScreen> {
                       key: const Key('actuator_card_fan_group'),
                       title: 'Fan',
                       description:
-                          'Fan Group • Single PWM 0–100% (GPIO 18) • Actual: ${controlState.fanSpeedFeedback == null ? "Unreported" : "${controlState.fanSpeedFeedback} %"}${controlState.requestedFanSpeed != null ? " • Requested: ${controlState.requestedFanSpeed} %" : ""} • State: ${controlState.controllerState ?? "NORMAL"}${controlState.safetyOverride ? " • Safety Override" : ""}',
+                          'Fan Group • Single PWM 0–100% (GPIO 18) • Actual: ${controlState.fanSpeedFeedback == null ? ((controlState.physicalOutputsEnabled ?? slave.controller?.physicalOutputsEnabled) == false ? "0 % (Dry-Run)" : "Unreported") : "${controlState.fanSpeedFeedback} %"}${controlState.requestedFanSpeed != null ? " • Requested: ${controlState.requestedFanSpeed} %" : ""} • Target: ${controlState.fanSpeed} % • State: ${controlState.controllerState ?? "NORMAL"}${controlState.safetyOverride ? " • Safety Override" : ""}',
                       isMistMaker: false,
                       isAutoMode: controlState.fanMode == DeviceMode.auto,
-                      statusText: '${controlState.fanSpeed} %',
+                      statusText: controlState.actualFanSpeedStatusText(
+                        allowMockCommandFallback:
+                            TelemetryService.isMockDataSource &&
+                                DeviceControlController.instance.apiService ==
+                                    null &&
+                                controlState.lastFeedbackReported == null &&
+                                (controlState.physicalOutputsEnabled ??
+                                        slave.controller
+                                            ?.physicalOutputsEnabled) ==
+                                    null,
+                      ),
                       controlType: DeviceControlType.slider,
                       fanSpeed: controlState.fanSpeed,
                       onModeToggle: (isAuto) {

@@ -97,9 +97,48 @@ class DeviceControlController extends ChangeNotifier {
         final resolvedFanMode = repFanMode ?? cmdFanMode;
         final hasReportedFeedback = fb.lastReported != null;
 
+        final isCmdFailedOrRejected = cmd.lastCommandStatus == 'REJECTED' ||
+            cmd.lastCommandStatus == 'TIMEOUT' ||
+            cmd.lastCommandStatus == 'FAILED';
+        final isModeFailedOrRejected = cmd.modeSyncStatus == 'REJECTED' ||
+            cmd.modeSyncStatus == 'TIMEOUT' ||
+            cmd.modeSyncStatus == 'FAILED';
+
+        DeviceControlState? rollbackSnapshot;
+        if (cmd.lastCommandId != null) {
+          if (isCmdFailedOrRejected) {
+            rollbackSnapshot =
+                _pendingRollbackStates.remove('$eff:${cmd.lastCommandId}');
+          } else if (cmd.lastCommandStatus == 'APPLIED') {
+            _pendingRollbackStates.remove('$eff:${cmd.lastCommandId}');
+          }
+        }
+
+        final resolvedMistTarget = rollbackSnapshot != null
+            ? rollbackSnapshot.mistMakerOn
+            : (isCmdFailedOrRejected && fb.requestedActuators?.mistMaker != null
+                ? fb.requestedActuators!.mistMaker!
+                : cmd.mistMakerCommand);
+        final resolvedLedTarget = rollbackSnapshot != null
+            ? rollbackSnapshot.ledHeaterOn
+            : (isCmdFailedOrRejected && fb.requestedActuators?.ledHeater != null
+                ? fb.requestedActuators!.ledHeater!
+                : cmd.resolvedLedHeaterCommand);
+        final resolvedFanTarget = rollbackSnapshot != null
+            ? rollbackSnapshot.fanSpeed
+            : (isCmdFailedOrRejected && fb.requestedActuators?.fanSpeed != null
+                ? fb.requestedActuators!.fanSpeed!
+                : cmd.fanSpeed);
+
+        final asyncAckError = isCmdFailedOrRejected
+            ? cmd.lastCommandError
+            : (isModeFailedOrRejected ? cmd.modeSyncError : null);
+
         _states[eff] = latestCurrent.copyWith(
           isLoading: false,
-          clearErrorMessage: !silent,
+          errorMessage: asyncAckError,
+          clearErrorMessage:
+              asyncAckError == null && (!silent || latestCurrent.errorMessage != null),
           hasSyncedModes: true,
           operatingMode: cmd.operatingMode.toLowerCase() == 'manual'
               ? DeviceMode.manual
@@ -111,28 +150,29 @@ class DeviceControlController extends ChangeNotifier {
           reportedLedHeaterMode: repLedMode,
           reportedFanMode: repFanMode,
           clearReportedActuatorModes: fb.actuatorModes == null,
-          mistMakerOn: cmd.mistMakerCommand,
+          mistMakerOn: resolvedMistTarget,
           blowerMode: cmd.blowerMode.toLowerCase() == 'manual'
               ? DeviceMode.manual
               : DeviceMode.auto,
           blowerOn: cmd.blowerCommand,
           intakeFanMode: resolvedFanMode,
-          intakeFanSpeed: cmd.fanSpeed,
+          intakeFanSpeed: resolvedFanTarget,
           exhaustFanMode: cmd.exhaustFanMode.toLowerCase() == 'manual'
               ? DeviceMode.manual
               : DeviceMode.auto,
           exhaustFanSpeed: cmd.exhaustFanSpeed,
-          lampu1On: cmd.lampu1Command,
+          lampu1On: resolvedLedTarget,
           lampu2On: cmd.lampu2Command,
           lampu3On: cmd.lampu3Command,
           lampu4On: cmd.lampu4Command,
           lampu5On: cmd.lampu5Command,
-          lampOn: cmd.resolvedLedHeaterCommand,
+          lampOn: resolvedLedTarget,
           // Mode synchronization state (Tahap 4)
           modeVersion: cmd.modeVersion,
           modeAckVersion: cmd.modeAckVersion,
           modeSyncStatus: cmd.modeSyncStatus,
           modeSyncError: cmd.modeSyncError,
+          clearModeSyncError: cmd.modeSyncError == null,
           confirmedOperatingMode: cmd.modeSyncStatus == 'IN_SYNC'
               ? (cmd.operatingMode.toLowerCase() == 'manual'
                   ? DeviceMode.manual
@@ -162,8 +202,11 @@ class DeviceControlController extends ChangeNotifier {
           mistCooldownRemainingSec: fb.mistCooldownRemainingSec,
           mistOnElapsedSec: fb.mistOnElapsedSec,
           lastCommandId: cmd.lastCommandId,
+          clearLastCommandId: cmd.lastCommandId == null,
           lastCommandStatus: cmd.lastCommandStatus,
+          clearLastCommandStatus: cmd.lastCommandStatus == null,
           lastCommandError: cmd.lastCommandError,
+          clearLastCommandError: cmd.lastCommandError == null,
           lastFeedbackReported: fb.lastReported,
         );
         notifyListeners();

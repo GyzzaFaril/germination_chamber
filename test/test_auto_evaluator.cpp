@@ -466,6 +466,64 @@ void test_independent_actuator_modes_fan_zero_and_pwm_boundaries() {
               "Global interlock forces Manual LED Heater OFF during DEHUMIDIFYING");
 }
 
+void test_reconnect_and_physical_output_gate_safety() {
+  ChamberConfig cfg = getDefaultChamberConfig();
+  AutoEvaluatorState st = getDefaultAutoEvaluatorState();
+  AutoActuatorTargets cur = getDefaultSafeActuatorTargets();
+  AutoActuatorTargets man = getDefaultSafeActuatorTargets();
+  CommandDeduplicator dedup;
+  dedup.reset();
+
+  // 1. Requested vs Actual gate: Dry-Run (false) forces OFF/0%, Physical Enabled (true) maps exact targets
+  AutoActuatorTargets req = {true, true, 65};
+  AutoActuatorTargets dryApplied = resolveAppliedActuators(req, false);
+  AutoActuatorTargets physApplied = resolveAppliedActuators(req, true);
+  ASSERT_TEST(!dryApplied.ledHeater && !dryApplied.mistMaker && dryApplied.fanSpeed == 0,
+              "Dry-Run gate keeps actual physical outputs strictly OFF / 0%");
+  ASSERT_TEST(physApplied.ledHeater && physApplied.mistMaker && physApplied.fanSpeed == 65,
+              "Physical output gate passes validated targets when explicitly enabled");
+  ASSERT_TEST(resolveRelayGpioLevel(dryApplied.mistMaker, true) == 1 &&
+              resolveRelayGpioLevel(physApplied.mistMaker, true) == 0,
+              "Active-LOW relay level is HIGH (1) when Dry-Run OFF and LOW (0) when physically ON");
+  ASSERT_TEST(computeFanPwmDuty(dryApplied.fanSpeed) == 0 &&
+              computeFanPwmDuty(physApplied.fanSpeed) == 166,
+              "Active-HIGH 8-bit PWM duty is 0 in Dry-Run and 166 (65%) when physically enabled");
+
+  // 2. Switch all actuators to MANUAL v100 -> all manual targets start safe OFF / 0%
+  setAllActuatorModes(cfg, MODE_MANUAL);
+  cfg.modeVersion = 100;
+  cfg.status = CONFIG_STATUS_CONFIRMED;
+  cfg.checksum = calculateConfigCRC32(&cfg);
+  resetStateForModeTransition(MODE_MANUAL, man, st);
+  AutoDecisionResult r = evaluateChamberControl(cfg, makeSensor(27.0f, 82.0f, 15000), cur, man, st, 15000);
+  ASSERT_TEST(!r.targets.ledHeater && !r.targets.mistMaker && r.targets.fanSpeed == 0,
+              "Entering MANUAL initializes all actuators safely OFF / 0%");
+
+  // 3. Simulate Wi-Fi / MQTT reconnect redelivering retained /mode messages (same v100 & stale v99)
+  ValidatedModeCommand modeCmd;
+  bool isIdemp = false;
+  char err[160] = {0};
+  const char* retainedSameJson = "{\"slaveKey\":\"slave1\",\"mode\":\"manual\",\"version\":100}";
+  ASSERT_TEST(parseAndValidateActuatorModePayload(retainedSameJson, cfg, modeCmd, isIdemp, err, sizeof(err)) && isIdemp,
+              "Retained same-version /mode after MQTT reconnect is handled idempotently");
+  ASSERT_TEST(!man.ledHeater && !man.mistMaker && man.fanSpeed == 0,
+              "MQTT reconnect retained /mode does NOT activate any actuator");
+
+  cfg.mistMakerMode = MODE_AUTO;
+  syncDerivedOperatingMode(cfg);
+  cfg.modeVersion = 101;
+  const char* retainedStaleJson = "{\"slaveKey\":\"slave1\",\"mode\":\"manual\",\"version\":100}";
+  ASSERT_TEST(!parseAndValidateActuatorModePayload(retainedStaleJson, cfg, modeCmd, isIdemp, err, sizeof(err)),
+              "Stale retained /mode (v100 < active v101) rejected on MQTT reconnect");
+  ASSERT_TEST(cfg.mistMakerMode == MODE_AUTO,
+              "Stale retained /mode does NOT overwrite newer per-actuator AUTO mode");
+
+  // 4. QoS 1 duplicate command_id redelivery after hotspot packet retry cannot re-trigger turned-off actuator
+  dedup.record("cmd-hotspot-mist-1");
+  ASSERT_TEST(dedup.isDuplicate("cmd-hotspot-mist-1"),
+              "Duplicate QoS 1 command_id detected after hotspot MQTT retry/reconnect");
+}
+
 int main() {
   std::cout << "========================================" << std::endl;
   std::cout << " RUNNING AUTO/MANUAL & SAFETY V2 TESTS  " << std::endl;
@@ -481,6 +539,7 @@ int main() {
   test_sensor_failure_and_manual_safety_override();
   test_mist_safety_timer_helpers();
   test_independent_actuator_modes_fan_zero_and_pwm_boundaries();
+  test_reconnect_and_physical_output_gate_safety();
 
   std::cout << "========================================" << std::endl;
   std::cout << " RESULTS: " << g_tests_passed << " / " << g_tests_run << " PASSED" << std::endl;

@@ -5,6 +5,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../devices/services/device_controller.dart';
 import '../../devices/widgets/device_selector.dart';
+import '../../sensor/services/telemetry_service.dart';
 import '../models/device_mode.dart';
 import '../services/device_control_controller.dart';
 import '../widgets/device_control_card.dart';
@@ -77,6 +78,13 @@ class _DeviceControlScreenState extends State<DeviceControlScreen> {
     final slave = DeviceController.instance.selectedSlave;
     final controlState =
         DeviceControlController.instance.getStateForSlave(slaveKey);
+    final effectivePhysicalOutputsEnabled =
+        controlState.physicalOutputsEnabled ??
+            slave.controller?.physicalOutputsEnabled;
+    final allowMockCommandFallback = TelemetryService.isMockDataSource &&
+        DeviceControlController.instance.apiService == null &&
+        controlState.lastFeedbackReported == null &&
+        effectivePhysicalOutputsEnabled == null;
 
     return Scaffold(
       backgroundColor: const Color(0xFFF8FAFC),
@@ -112,6 +120,41 @@ class _DeviceControlScreenState extends State<DeviceControlScreen> {
                         backgroundColor: Color(0xFFE2E8F0),
                         valueColor:
                             AlwaysStoppedAnimation<Color>(AppColors.primary),
+                      ),
+                    ),
+
+                  if (effectivePhysicalOutputsEnabled == false)
+                    Container(
+                      key: const Key('control_dry_run_banner'),
+                      margin: const EdgeInsets.only(bottom: 12),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFFBEB),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFFDE68A)),
+                      ),
+                      child: const Row(
+                        children: [
+                          Icon(
+                            Icons.shield_outlined,
+                            color: Color(0xFFD97706),
+                            size: 18,
+                          ),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'DRY-RUN — PHYSICAL OUTPUTS DISABLED: Perintah manual hanya memperbarui target memori ESP32; relay & fan fisik tetap OFF/0%.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Color(0xFFB45309),
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
 
@@ -166,7 +209,7 @@ class _DeviceControlScreenState extends State<DeviceControlScreen> {
                           const SizedBox(width: 8),
                           Expanded(
                             child: Text(
-                              '${controlState.deliveryStatus!} • Telemetry firmware: ${controlState.lastFeedbackReported != null ? "Tercatat (${controlState.lastFeedbackReported!.toLocal().toIso8601String().substring(11, 19)})" : "Menunggu laporan"} • Perangkat fisik: Belum terverifikasi (Mode simulasi)',
+                              '${controlState.deliveryStatus!} • Telemetry firmware: ${controlState.lastFeedbackReported != null ? "Tercatat (${controlState.lastFeedbackReported!.toLocal().toIso8601String().substring(11, 19)})" : "Menunggu laporan"} • GPIO fisik: ${effectivePhysicalOutputsEnabled == true ? "AKTIF" : (effectivePhysicalOutputsEnabled == false ? "NONAKTIF (Dry-Run)" : "Menunggu status ESP32")}',
                               style: const TextStyle(
                                 fontSize: 12,
                                 color: Color(0xFF15803D),
@@ -338,10 +381,12 @@ class _DeviceControlScreenState extends State<DeviceControlScreen> {
                     key: const Key('device_screen_card_led_heater'),
                     title: 'LED Heater',
                     description:
-                        'Temp control (GPIO 27) • Actual: ${controlState.ledHeaterFeedback == null ? "Unreported" : (controlState.ledHeaterFeedback! ? "ON" : "OFF")}${controlState.requestedLedHeater != null ? " • Requested: ${controlState.requestedLedHeater! ? "ON" : "OFF"}" : ""}${controlState.safetyOverride ? " • Safety Override" : ""}',
+                        'Temp control (GPIO 27) • Actual: ${controlState.ledHeaterFeedback == null ? (effectivePhysicalOutputsEnabled == false ? "OFF (Dry-Run)" : "Unreported") : (controlState.ledHeaterFeedback! ? "ON" : "OFF")}${controlState.requestedLedHeater != null ? " • Requested: ${controlState.requestedLedHeater! ? "ON" : "OFF"}" : ""} • Target: ${controlState.ledHeaterOn ? "ON" : "OFF"}${controlState.safetyOverride ? " • Safety Override" : ""}',
                     isLamp: true,
                     isAutoMode: controlState.ledHeaterMode == DeviceMode.auto,
-                    statusText: controlState.ledHeaterOn ? 'ON' : 'OFF',
+                    statusText: controlState.actualLedHeaterStatusText(
+                      allowMockCommandFallback: allowMockCommandFallback,
+                    ),
                     controlType: DeviceControlType.toggle,
                     isOn: controlState.ledHeaterOn,
                     onModeToggle: (isAuto) {
@@ -363,10 +408,12 @@ class _DeviceControlScreenState extends State<DeviceControlScreen> {
                     key: const Key('device_screen_card_mist_maker'),
                     title: 'Mist Maker',
                     description:
-                        'Humidity control (GPIO 26) • Actual: ${controlState.mistMakerFeedback == null ? "Unreported" : (controlState.mistMakerFeedback! ? "ON" : "OFF")}${controlState.requestedMistMaker != null ? " • Requested: ${controlState.requestedMistMaker! ? "ON" : "OFF"}" : ""} • Cooldown: ${(controlState.mistCooldownRemainingSec ?? 0) > 0 ? "${controlState.mistCooldownRemainingSec}s rem" : "Ready"}${controlState.safetyOverride ? " • Safety Override" : ""}',
+                        'Humidity control (GPIO 26) • Actual: ${controlState.mistMakerFeedback == null ? (effectivePhysicalOutputsEnabled == false ? "OFF (Dry-Run)" : "Unreported") : (controlState.mistMakerFeedback! ? "ON" : "OFF")}${controlState.requestedMistMaker != null ? " • Requested: ${controlState.requestedMistMaker! ? "ON" : "OFF"}" : ""} • Target: ${controlState.mistMakerOn ? "ON" : "OFF"} • Cooldown: ${(controlState.mistCooldownRemainingSec ?? 0) > 0 ? "${controlState.mistCooldownRemainingSec}s rem" : "Ready"}${controlState.safetyOverride ? " • Safety Override" : ""}',
                     isMistMaker: true,
                     isAutoMode: controlState.mistMakerMode == DeviceMode.auto,
-                    statusText: controlState.mistMakerOn ? 'ON' : 'OFF',
+                    statusText: controlState.actualMistMakerStatusText(
+                      allowMockCommandFallback: allowMockCommandFallback,
+                    ),
                     controlType: DeviceControlType.toggle,
                     isOn: controlState.mistMakerOn,
                     onModeToggle: (isAuto) {
@@ -388,10 +435,12 @@ class _DeviceControlScreenState extends State<DeviceControlScreen> {
                     key: const Key('device_screen_card_fan_group'),
                     title: 'Fan',
                     description:
-                        'Fan Group • Single PWM 0–100% (GPIO 18) • Actual: ${controlState.fanSpeedFeedback == null ? "Unreported" : "${controlState.fanSpeedFeedback} %"}${controlState.requestedFanSpeed != null ? " • Requested: ${controlState.requestedFanSpeed} %" : ""} • State: ${controlState.controllerState ?? "NORMAL"}${controlState.safetyOverride ? " • Safety Override" : ""}',
+                        'Fan Group • Single PWM 0–100% (GPIO 18) • Actual: ${controlState.fanSpeedFeedback == null ? (effectivePhysicalOutputsEnabled == false ? "0 % (Dry-Run)" : "Unreported") : "${controlState.fanSpeedFeedback} %"}${controlState.requestedFanSpeed != null ? " • Requested: ${controlState.requestedFanSpeed} %" : ""} • Target: ${controlState.fanSpeed} % • State: ${controlState.controllerState ?? "NORMAL"}${controlState.safetyOverride ? " • Safety Override" : ""}',
                     isMistMaker: false,
                     isAutoMode: controlState.fanMode == DeviceMode.auto,
-                    statusText: '${controlState.fanSpeed} %',
+                    statusText: controlState.actualFanSpeedStatusText(
+                      allowMockCommandFallback: allowMockCommandFallback,
+                    ),
                     controlType: DeviceControlType.slider,
                     fanSpeed: controlState.fanSpeed,
                     onModeToggle: (isAuto) {
